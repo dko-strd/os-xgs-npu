@@ -168,6 +168,34 @@ class Tx2Probe(unittest.TestCase):
         self.assertEqual(result['candidate_table_offset'], 32 * 1024 * 1024)
         self.assertIsNone(result['driver'])
 
+    def test_recorded_opnsense_map_matches_sfos_facilities(self):
+        with patch.object(probe.subprocess, 'run') as run:
+            data = probe.replay_opnsense()
+        run.assert_not_called()
+        self.assertEqual(data['bar_bytes'], self.fixture['bar_bytes'])
+        self.assertEqual(data['bar0']['scratch'], self.fixture['scratch_word'])
+        self.assertEqual(int(data['bar4']['offset'], 16), probe.replay()['candidate_table_offset'])
+        self.assertEqual(data['bar4']['pem'], data['npu']['pem_num'])
+        self.assertEqual([(f['name'], f['bytes'], f['count']) for f in data['bar4']['facilities']],
+                         [(f['name'], f['bytes'], f['h2t_dbells']) for f in self.fixture['facilities']])
+
+    def test_offer_matches_device_tree_and_target_vf_limit(self):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(probe.main(['--replay-opnsense']), 0)
+        data = json.loads(stdout.getvalue())
+        self.assertTrue(data['offer_matches_target'])
+        self.assertEqual(data['sdp_offer'], dict(vf0_rings=64, vfx_rings=1, vfs=48, pf_srn=0))
+        self.assertEqual(data['host_vfs_enabled'], 0)
+        self.assertFalse(data['npu']['sdp_vf0_rings_present'])
+
+    def test_sdp_field_boundaries_and_direction(self):
+        self.assertEqual(probe.sdp_offer(2 | (3 << 2) | (17 << 10) | (45 << 18) | (72 << 26)),
+                         dict(vf0_rings=17, vfx_rings=3, vfs=45, pf_srn=72))
+        for word in (-2, 0, 1, 3, 0xc10005, 2 | (1 << 34), 0xffffffffffffffff):
+            with self.subTest(word=word), self.assertRaises(ValueError):
+                probe.sdp_offer(word)
+
     def test_live_command_errors_are_reported_on_stderr(self):
         failures = (OSError('device unavailable'), subprocess.CalledProcessError(1, KEN_PRODUCT))
         for error in failures:

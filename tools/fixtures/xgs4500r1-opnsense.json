@@ -1,0 +1,56 @@
+{
+  "opnsense": "26.7",
+  "kernel": "FreeBSD 15.1-RELEASE-p1 stable/26.7-n283674-12334a596709 SMP",
+  "arch": "amd64",
+  "system_product": "XGS",
+  "system_version": "4500r1",
+  "planar_assembly": "AMDA0209-0002",
+  "planar_version": "06",
+  "pf": "177d:b200",
+  "pf_command": "0002",
+  "pf_link_gt_s": 16,
+  "pf_link_width": 8,
+  "msix_vectors": 80,
+  "host_vfs_enabled": 0,
+  "host_vfs_supported": 128,
+  "bar_bytes": {"BAR0": 8388608, "BAR2": 268435456, "BAR4": 67108864},
+  "vsec": {"id": "0x00a3", "offset": "0x4c8", "status": 0, "matching_samples": 32},
+  "bar0": {
+    "scratch": "0x02000000abcdabcd",
+    "matching_samples": 32,
+    "pcie_mac": 2,
+    "epf_rinfo": "0x0000000000000000",
+    "mac_pf_ring_ctl": "0x0000000000000000"
+  },
+  "bar4": {
+    "offset": "0x02000000",
+    "version": 2,
+    "facilities": [
+      {"name": "control", "offset": "0x02000000", "bytes": 1048576, "first": 152, "count": 1},
+      {"name": "mgmt-netdev", "offset": "0x02100000", "bytes": 1048576, "first": 153, "count": 1},
+      {"name": "nwa", "offset": "0x02200000", "bytes": 1048576, "first": 154, "count": 1},
+      {"name": "rpc", "offset": "0x02300000", "bytes": 1048576, "first": 155, "count": 5}
+    ],
+    "unused_entry": [0, 0, 0, 0],
+    "gicd_offset": "0x03c00040",
+    "pem": 2,
+    "mgmt_host_status": 0,
+    "mgmt_target_status": 1,
+    "nwa_cookie": 0,
+    "nwa_body_offset": 0
+  },
+  "npu": {
+    "kernel": "Linux 4.14.207-10.22.03 aarch64",
+    "dt_model": "Marvell OcteonTX CN96XX board",
+    "epf_num": 8,
+    "pem_num": 2,
+    "sdp_pf": "177d:a0f6",
+    "sriov_totalvfs": 49,
+    "sriov_numvfs": 0,
+    "pf_srn": 0,
+    "num_pf_rings": 0,
+    "num_vf_rings": [64, 1],
+    "ring_info_log": "0xc10006",
+    "sdp_vf0_rings_present": false
+  }
+}

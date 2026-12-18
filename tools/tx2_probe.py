@@ -10,7 +10,7 @@
 
 The selector and the two PCI listing formats follow scripts/npuctl/npuhs.py.
 The only live inputs here are the SMBIOS model and selected PCI configuration
-fields. The scratch value is available solely from the SFOS startup record.
+fields. BAR readings are available here solely from offline recordings.
 """
 
 import argparse
@@ -122,14 +122,46 @@ def replay():
                 tx_scratch_magic_matches=matches, candidate_table_offset=word >> 32 if matches else None)
 
 
+def sdp_offer(word):
+    """Decode the target boot log using the historical CN93xx ring exchange.
+
+    The initial offer and a later acknowledgement share a direction tag.
+    Only the boot log establishes which one this is. Never construct a reply.
+    """
+    if word < 0 or word >> 34 or word & 3 != 2:
+        raise ValueError('unexpected SDP firmware word')
+    return {'vf0_rings': (word >> 10) & 0xff, 'vfx_rings': (word >> 2) & 0xff,
+            'vfs': (word >> 18) & 0xff, 'pf_srn': (word >> 26) & 0xff}
+
+
+def replay_opnsense():
+    path = Path(__file__).with_name('fixtures') / 'xgs4500r1-opnsense.json'
+    data = json.loads(path.read_text(encoding='utf-8'))
+    if (data['system_product'], data['system_version'], data['pf']) != ('XGS', '4500r1', '177d:b200'):
+        raise ValueError('wrong recording for this probe')
+    npu = data['npu']
+    offer = sdp_offer(int(npu['ring_info_log'], 16))
+    matches = ([offer['vf0_rings'], offer['vfx_rings']] == npu['num_vf_rings']
+               and offer['pf_srn'] == npu['pf_srn']
+               and offer['vfs'] + 1 == npu['sriov_totalvfs'])
+    return dict(data, source='OPNsense and NPU console recording', sdp_offer=offer,
+                offer_matches_target=matches)
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--live', action='store_true', help='read configuration on FreeBSD')
     mode.add_argument('--replay', action='store_true', help='use the recorded SFOS fields offline')
+    mode.add_argument('--replay-opnsense', action='store_true', help='compare the recorded SDP offer with target data')
     args = parser.parse_args(argv)
     try:
-        result = live() if args.live else replay()
+        if args.live:
+            result = live()
+        elif args.replay_opnsense:
+            result = replay_opnsense()
+        else:
+            result = replay()
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f'TX2 probe failed: {error}', file=sys.stderr)
         return 1
