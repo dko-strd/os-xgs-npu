@@ -77,6 +77,21 @@ class Tx2Probe(unittest.TestCase):
         with self.assertRaises(ValueError):
             probe.firmware_status(lambda offset, width: registers[offset, width])
 
+    def test_backward_link_cannot_reuse_a_header_as_vsec_id_or_status(self):
+        # A previous header ending in 01 would look like firmware ready at byte 8.
+        for previous in (0x10c, 0x110):
+            registers = {(0x100, 4): (previous << 20) | 0x10001, (previous, 4): 0x10810001,
+                         (0x108, 4): 0x0001000b}
+            if previous == 0x110:
+                registers.update({(0x10c, 2): 0x00a3, (0x10e, 2): 0x00c1})
+            with self.subTest(previous=previous), self.assertRaises(ValueError):
+                probe.firmware_status(lambda offset, width: registers[offset, width])
+
+    def test_backward_link_allows_vsec_ending_at_previous_header(self):
+        registers = {(0x100, 4): 0x11410001, (0x114, 4): 0x10810001, (0x108, 4): 0x0001000b,
+                     (0x10c, 2): 0x00a3, (0x10e, 2): 0x00c1, (0x110, 1): 1}
+        self.assertEqual(probe.firmware_status(lambda offset, width: registers[offset, width]), (0x108, 1))
+
     def test_recorded_front_port_mapping(self):
         ports = {port['label']: (port['pport'], port['fp_lifindex']) for port in self.fixture['ports']}
         self.assertEqual(len(self.fixture['ports']), 12)

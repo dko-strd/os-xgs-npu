@@ -57,12 +57,14 @@ def firmware_status(read):
         if following and (following < 0x100 or following % 4 or following in seen):
             raise ValueError(f'invalid PCIe capability link at {pos:#x}')
         if header & 0xffff == 0x000b:
-            if pos + 8 > 0x1000 or pos < following < pos + 8:
+            # After a backward link, a header already visited can bound this VSEC.
+            limit = min((offset for offset in seen | {following} if offset > pos), default=0x1000)
+            if pos + 8 > limit:
                 raise ValueError('truncated vendor-specific capability')
             if read(pos + 4, 2) == FW_STATUS_VSEC_ID:
                 # VSEC length includes both headers. The low nibble is the revision.
                 length = read(pos + 6, 2) >> 4
-                if length < 9 or pos + length > 0x1000 or pos < following < pos + length:
+                if length < 9 or pos + length > limit:
                     raise ValueError('invalid firmware status capability length')
                 return pos, read(pos + 8, 1)
         pos = following
