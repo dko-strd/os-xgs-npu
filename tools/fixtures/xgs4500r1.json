@@ -1,0 +1,60 @@
+{
+  "system_product": "XGS",
+  "system_version": "4500r1",
+  "assembly": "AMDA0203-0002",
+  "sfos": "22.0.3 MR-3 Build 576",
+  "pf": "177d:b200",
+  "bar_bytes": {
+    "BAR0": 8388608,
+    "BAR2": 268435456,
+    "BAR4": 67108864
+  },
+  "pci_reads": {
+    "0x100": "14820001",
+    "0x148": "15810003",
+    "0x158": "16810004",
+    "0x168": "1781000e",
+    "0x178": "1a810019",
+    "0x1a8": "1d810026",
+    "0x1d8": "22010027",
+    "0x220": "26010010",
+    "0x260": "2ec10017",
+    "0x2ec": "2f81000d",
+    "0x2f8": "30010018",
+    "0x300": "3101001e",
+    "0x310": "3181001b",
+    "0x318": "4181000b",
+    "0x31c": "0002",
+    "0x418": "4501000b",
+    "0x41c": "0001",
+    "0x450": "45c10025",
+    "0x45c": "4681001f",
+    "0x468": "4bc1000b",
+    "0x46c": "0003",
+    "0x4bc": "4c810015",
+    "0x4c8": "0001000b",
+    "0x4cc": "00a3",
+    "0x4d0": "00"
+  },
+  "scratch_word": "0x02000000abcdabcd",
+  "facilities": [
+    {"name": "control", "bytes": 1048576, "h2t_dbells": 1, "t2h_dbells": 0, "dma_devs": 1},
+    {"name": "mgmt-netdev", "bytes": 1048576, "h2t_dbells": 1, "t2h_dbells": 0, "dma_devs": 1},
+    {"name": "nwa", "bytes": 1048576, "h2t_dbells": 1, "t2h_dbells": 0, "dma_devs": 1},
+    {"name": "rpc", "bytes": 1048576, "h2t_dbells": 5, "t2h_dbells": 0, "dma_devs": 4}
+  ],
+  "ports": [
+    {"label": "Port1", "pport": "pport_l6s2p4", "fp_lifindex": 4},
+    {"label": "Port2", "pport": "pport_l6s2p5", "fp_lifindex": 5},
+    {"label": "Port3", "pport": "pport_l6s2p6", "fp_lifindex": 6},
+    {"label": "Port4", "pport": "pport_l6s2p7", "fp_lifindex": 7},
+    {"label": "Port5", "pport": "pport_l6s2p8", "fp_lifindex": 8},
+    {"label": "Port6", "pport": "pport_l6s2p9", "fp_lifindex": 9},
+    {"label": "Port7", "pport": "pport_l6s2p10", "fp_lifindex": 10},
+    {"label": "Port8", "pport": "pport_l6s2p11", "fp_lifindex": 11},
+    {"label": "PortF1", "pport": "pport_l3", "fp_lifindex": 1},
+    {"label": "PortF2", "pport": "pport_l2", "fp_lifindex": 0},
+    {"label": "PortF3", "pport": "pport_l5", "fp_lifindex": 3},
+    {"label": "PortF4", "pport": "pport_l4", "fp_lifindex": 2}
+  ]
+}

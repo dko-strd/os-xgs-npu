@@ -57,7 +57,7 @@
 | 37 | [The RPC facility, and the LIF gate behind the return direction](families/octeon-tx-rpc.md) | | | 2026-10-07 | 2027-01-05 |
 | 38 | [OCTEON TX - Cavium CN83XX](families/octeon-tx.md) | | | 2026-10-11 | 2027-01-09 |
 | 39 | [OCTEON TX2 98XX - Marvell CN98XX](families/octeon-tx2-98xx.md) | | | 2026-12-02 | 2027-03-02 |
-| 40 | [OCTEON TX2 - Marvell CN9xxx](families/octeon-tx2.md) | | | 2026-12-02 | 2027-03-02 |
+| 40 | [OCTEON TX2 - Marvell CN9xxx](families/octeon-tx2.md) | | | 2026-12-18 | 2027-03-18 |
 | 41 | [What one appliance has and the other does not](families/parity.md) | | | 2026-10-24 | 2027-01-22 |
 | 42 | [How each vendor version numbers the control channel's commands, and how the drivers tell](families/rpc-numbering.md) | | | 2026-10-25 | 2027-01-23 |
 | 43 | [TOPAZ](families/topaz.md) | | | 2026-12-02 | 2027-03-02 |

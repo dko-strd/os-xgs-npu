@@ -1,15 +1,61 @@
-<!-- reviewed: 2026-12-02 -->
+<!-- reviewed: 2026-12-18 -->
 # OCTEON TX2 - Marvell CN9xxx
 
     PCI id     177d:b200   (VF 177d:b203)
     driver     none here
     platforms  xgs1ul, xgs1ul_4x80, xgs2u, xgs2ub
-    hardware   NONE. Nothing has been powered on.
-    state      documented from the vendor's own tables and binaries
+    hardware   XGS 4500r1 observed under SFOS only
+    state      host and firmware observations, no FreeBSD attach or packet test
 
-**No claim is made about this family.** What follows is what the vendor's material says, carried
-because it is useful to anyone who owns such a board and because the family table has to be complete
-for the other rows to mean anything.
+## XGS 4500r1 under SFOS
+
+One XGS 4500r1 running SFOS 22.0.3 MR-3 Build 576 reported assembly `AMDA0203-0002` at
+DPDK startup. The [recorded fields](../../tools/fixtures/xgs4500r1.json) combine the host's
+PCI configuration and sysfs with the existing startup logs. No modules were loaded or stopped,
+no BARs were mapped and no traffic was captured. The CN9265 part number below comes from the
+board file. The PCI ID alone cannot distinguish the different boards.
+
+The x86 host runs Linux 6.6.116. Its management jack has a separate Intel controller
+(`8086:1533`, `igb`). The twelve front ports all reported the PPORT driver, with the same
+lower interface `oct0` (OCTNIC on `177d:b200`, named `mux_dev0` in sysfs). The host startup
+script selects the OCTEON TX2 branch by that PCI ID. It loads `mv_pport`, `octeon_drv`,
+`mgmt_net`, `octnic` and `mv_nwa_host` in that order. NetAgent reported three switches and
+seven SoC ports. The status in `/sys/kernel/nwa_pports/status` was 1 (ports created).
+
+| Front label | Original name in xgs-host.log | fp_lifindex in sysfs |
+|---|---|---|
+| Port1 through Port8 | pport_l6s2p4 through pport_l6s2p11 | 4 through 11 |
+| PortF1 | pport_l3 | 1 |
+| PortF2 | pport_l2 | 0 |
+| PortF3 | pport_l5 | 3 |
+| PortF4 | pport_l4 | 2 |
+
+These are software interface indices. Packet tags still need separate verification. The host
+bound all 16 enabled `177d:b203` virtual functions to `vfio-pci`. The NPU logged 16 rings for
+VF0, one per VFx and 16 VFs in its SDP negotiation. Assigning a VF to each jack would not
+reproduce the observed interface structure.
+
+### Two different readiness checks
+
+* The NPU startup log records a scratch write of `0x02000000abcdabcd`. The low word matches
+  `OCTEP_READY_MAGIC` in [the XGS 3300 driver](../../contrib/octep/octep.h). Interpreting the
+  upper word as that driver does gives a candidate table offset of 32 MiB. The same log names
+  four 1 MiB facilities, `control`, `mgmt-netdev`, `nwa` and `rpc`. These match the functions
+  handled by [octep](../../contrib/octep/octep.c). The register address ends in `205e0`,
+  consistent with [Marvell's CN9K definition](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_host/blob/feff516abfa141766045a2d4d91a38d74e4ff445/drivers/octeon_ep/octep_regs_cn9k_pf.h#L64-L65).
+  The CN83XX code uses `0x20180`. Which BAR holds the TX2 table, its version, and how long
+  the word stays valid are still open. Both BAR2 (256 MiB) and BAR4 (64 MiB) could fit it.
+* [Marvell's FreeBSD reference driver](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_host/blob/feff516abfa141766045a2d4d91a38d74e4ff445/drivers/octeon_ep/octep_main.c#L1470-L1497)
+  accepts the physical function but [waits for up to 30 seconds](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_host/blob/feff516abfa141766045a2d4d91a38d74e4ff445/drivers/octeon_ep/octep_main.c#L1743-L1774)
+  for byte 8 of vendor-specific extended capability (VSEC) `0x00a3` to equal 1. Here the
+  capability was at `0x4c8`. All 32 samples at one-second intervals read 0 at `0x4d0` while
+  the SFOS host driver reported RUNNING. This measures a running system only. The value during
+  a cold boot with FreeBSD is unknown.
+
+Keep the CN83XX probe restricted to `177d:a300`. The next hardware milestone is a separate
+TX2 lab check of the table location, version and channel layout before any queue or DMA setup.
+The first packet test needs both directions on one direct cage and one switched copper port,
+with port isolation checked before introducing VLANs or offload.
 
 ## What is known without the hardware
 
@@ -75,7 +121,7 @@ physical memory without mapping it.
 
 | material | detail |
 |---|---|
-| hardware | none |
+| hardware | XGS 4500r1 under SFOS only |
 | fast path | `usfp` for this family, **6.8 MB, with full symbols and DWARF** |
 | firmware | U-Boot for `xgs1ul`, `xgs1ul_4x80`, `xgs2u`, `xgs2ub`, both BSP versions |
 | launcher | `usfp_startup_octtx2.sh`, and `DP_1UL/2U/2UB_STARTUP_SCRIPT` in `dp_startup.conf` |
