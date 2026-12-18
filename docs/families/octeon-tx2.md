@@ -2,10 +2,10 @@
 # OCTEON TX2 - Marvell CN9xxx
 
     PCI id     177d:b200   (VF 177d:b203)
-    driver     none here
+    driver     no network driver, opt-in read-only lab diagnostics
     platforms  xgs1ul, xgs1ul_4x80, xgs2u, xgs2ub
-    hardware   XGS 4500r1 observed under SFOS only
-    state      host and firmware observations, no FreeBSD attach or packet test
+    hardware   XGS 4500r1 under SFOS and OPNsense 26.7
+    state      BAR4 table and target status observed, no PCI attach or packet test
 
 ## XGS 4500r1 under SFOS
 
@@ -43,8 +43,8 @@ reproduce the observed interface structure.
   four 1 MiB facilities, `control`, `mgmt-netdev`, `nwa` and `rpc`. These match the functions
   handled by [octep](../../contrib/octep/octep.c). The register address ends in `205e0`,
   consistent with [Marvell's CN9K definition](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_host/blob/feff516abfa141766045a2d4d91a38d74e4ff445/drivers/octeon_ep/octep_regs_cn9k_pf.h#L64-L65).
-  The CN83XX code uses `0x20180`. Which BAR holds the TX2 table, its version, and how long
-  the word stays valid are still open. Both BAR2 (256 MiB) and BAR4 (64 MiB) could fit it.
+  The CN83XX code uses `0x20180`. Both BAR2 (256 MiB) and BAR4 (64 MiB) could fit the offset.
+  The later FreeBSD snapshot below confirmed BAR4 and version 0.2 on this appliance.
 * [Marvell's FreeBSD reference driver](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_host/blob/feff516abfa141766045a2d4d91a38d74e4ff445/drivers/octeon_ep/octep_main.c#L1470-L1497)
   accepts the physical function but [waits for up to 30 seconds](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_host/blob/feff516abfa141766045a2d4d91a38d74e4ff445/drivers/octeon_ep/octep_main.c#L1743-L1774)
   for byte 8 of vendor-specific extended capability (VSEC) `0x00a3` to equal 1. Here the
@@ -52,8 +52,8 @@ reproduce the observed interface structure.
   the SFOS host driver reported RUNNING. This measures a running system only. The value during
   a cold boot with FreeBSD is unknown.
 
-Keep the CN83XX probe restricted to `177d:a300`. The next hardware milestone is a separate
-TX2 lab check of the table location, version and channel layout before any queue or DMA setup.
+Keep the CN83XX probe restricted to `177d:a300`. The next hardware milestone is to verify the
+TX2 SDP handshake before any queue or DMA setup.
 The first packet test needs both directions on one direct cage and one switched copper port,
 with port isolation checked before introducing VLANs or offload.
 
@@ -75,8 +75,299 @@ securelevel may prevent the read. A failed read is an error, never a zero status
 Exit 0 means the inspection completed. A missing VSEC yields null for both the offset and
 status. Only status 1 sets `marvell_ready` to true. This describes one check in the reference
 driver. It says nothing about the mailbox, link state or packet delivery. The `driver` field
-stays null because this project has no TX2 network driver. Only replay reports a candidate
-table offset, since only the startup log supplied the scratch value.
+stays null because this project has no TX2 network driver. Only the offline modes include scratch
+data. The separate native survey below reads BAR0.
+
+## XGS 4500r1 live boot on 2026-12-18
+
+The [sanitized recording](../../tools/fixtures/xgs4500r1-opnsense.json) covers one
+OPNsense 26.7 amd64 live session. It separates the x86 host from the Linux endpoint.
+No SSD installation, NPU update, PCI configuration write by the probes, BAR write,
+DMA setup, VF enablement or network driver attachment was performed. The installer
+and CN83XX probe remain unchanged.
+
+### Measured on the x86 host
+
+* SMBIOS returned Sophos, XGS, 4500r1, planar revision 06. The assembly prefix
+  extracted with the rule in `models.py:assembly_of()` was **AMDA0209-0002**.
+  The SFOS DPDK log and the board file name **AMDA0203-0002**. Keep the two
+  identifiers separate. Their relationship has not been established.
+* Intel `8086:1533` was `igb0` at `pci0:3:0:0`. It had no carrier. The live
+  image advertised SSH. All appliance work used the 115200 baud serial console.
+* One unattached `177d:b200` rev 00 at `pci0:9:0:0`, class 028000, command
+  0x0002 (memory decoding only), PCIe 16 GT/s x8. All three 64-bit memory BARs
+  enabled, sizes 8/256/64 MiB in order. MSI-X advertised 80 messages, table and
+  PBA in BAR0. SR-IOV advertised 128 VFs with device ID b203 and had zero
+  configured. SFOS enabled 16. The displayed AER summary remained 0 fatal,
+  0 non-fatal and 1 corrected before and after the BAR checks.
+* The original Python probe ran unchanged. The VSEC at 0x4c8 was ID 00a3,
+  revision 1, length 12. All 32 one-second samples of byte 0x4d0 were zero.
+  This agrees with SFOS. Neither run sampled the early boot transition.
+* A separate BAR0 survey read **0x02000000abcdabcd** at **0x205e0** in all
+  32 one-second samples. The initial survey refused PCIe MAC 2 before reading
+  ring control because its limit was 1. The endpoint source permits PEM 2.
+  After correcting the bound, EPF_RINFO at 0x205f0 and MAC_PF_RING_CTL(2) at
+  0x2c020 both returned zero on repeated reads. The PCIe MAC selector has no
+  relationship established here to the numbering on the front panel.
+
+### Firmware publication, observed on both sides
+
+The NPU boot log reported its scratch write at about 48.8 seconds. The host
+read the same word. A single native kernel snapshot confirmed **PCI BAR4
++ 0x02000000**, version **0.2**, PEM **2**. The fifth record was zero. The
+table contained the value 0x03c00040 for GICD. The interrupt controller itself
+was never mapped or read.
+
+| Facility | BAR4 offset | Size | First host-to-target SPI | Count |
+|---|---:|---:|---:|---:|
+| control | 0x02000000 | 1 MiB | 152 | 1 |
+| mgmt-netdev | 0x02100000 | 1 MiB | 153 | 1 |
+| nwa | 0x02200000 | 1 MiB | 154 | 1 |
+| rpc | 0x02300000 | 1 MiB | 155 | 5 |
+
+At management offsets 128 and 256 the two 64-bit words were 0 (host down)
+and 1 (target ready). The target had `mvmgmt0` down. At NWA offsets 0 and 4
+the words were both zero. The CN83XX implementation expects a cookie and a
+body offset there. A running NetAgent process on the NPU therefore does not
+establish a usable host channel. No mailbox messages, doorbells or packets
+were exchanged. Version 0.2 identifies the table alone.
+
+Source evidence for the reads, with no imported driver code:
+
+* Marvell's historical GPL-2.0 [octeon_wait_for_npu_base()](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_target/blob/e430692baf5bee377a93a2b7ec857f58a43ac9b6/host/drivers/legacy/modules/driver/src/host/osi/octeon_device.c#L1612-L1676)
+  follows `mmio[2]` on CN9xxx, [mapped to PCI BAR4](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_target/blob/e430692baf5bee377a93a2b7ec857f58a43ac9b6/host/drivers/legacy/modules/driver/src/host/linux/kernel/drv/octeon_main.c#L235).
+  The [endpoint](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_target/blob/e430692baf5bee377a93a2b7ec857f58a43ac9b6/target/drivers/pcie_ep/src/ep_base.c#L426-L439)
+  publishes the scratch word. See the [map fields](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_target/blob/e430692baf5bee377a93a2b7ec857f58a43ac9b6/target/drivers/pcie_ep/src/barmap.h#L10-L96)
+  and [management states](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_target/blob/e430692baf5bee377a93a2b7ec857f58a43ac9b6/target/drivers/mgmt_net/bar_space_mgmt_net.h#L11-L46).
+* The [FreeBSD CN9K PF implementation](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_host/blob/feff516abfa141766045a2d4d91a38d74e4ff445/drivers/octeon_ep/octep_cn9k_pf.c#L168-L186)
+  and [register definitions](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_host/blob/feff516abfa141766045a2d4d91a38d74e4ff445/drivers/octeon_ep/octep_regs_cn9k_pf.h#L60-L80)
+  establish the ring survey fields. The consulted files carry three-clause BSD notices.
+  This project's diagnostic uses independently written code and interface facts.
+
+### The NPU is running and waiting for the host
+
+On this boot the host UART at I/O port 0x3e8 was `/dev/cuau2`. It initially
+returned no bytes. Its interrupt count stopped changing and one terminal setup
+blocked until cancelled. Following the recovery in `xgs/npu-run.sh`, the idle
+host UART was detached and attached again by its ACPI handle, twice over the
+session. This recovered a Linux login at 115200. One command was truncated
+during an interruption. Only complete, corroborated readings are used here.
+The NPU console was logged out after inspection.
+
+* The live NPU reported Linux 4.14.207-10.22.03 aarch64. The device tree model
+  was `Marvell OcteonTX CN96XX board`. CN9265 remains a board-file identification.
+  `pcie_ep` reported epf_num 8 and pem_num 2. `mgmt_net`, `mv_nwa_target`,
+  `octeontx2_sdp` and `slipf` were present under /sys/module. The CN83XX
+  `slipf/parameters/pci_port` path was absent. There were eth0 through eth6
+  on the target. No tag or jack assignment follows from these names.
+* The endpoint Linux booted and published its facilities without the SFOS host
+  stack. This establishes runtime presence on this boot. The origin and integrity
+  of the firmware image and behavior across power cycles were not tested.
+* The NPU's own SDP PF was `177d:a0f6`. It reported 49 total VFs, zero enabled.
+  Its `rvu-sdp@0` device tree had pf-srn 0, num-pf-rings 0 and num-vf-rings
+  bytes `00 00 00 40 00 00 00 01`. The boot log reported `Ring info 0xc10006`.
+  These values belong to the target, separate from the host's 128-VF capability.
+* The live launcher `/opt/sophos/usfp/octtx2/usfp_startup_octtx2.sh` selects
+  device a0f6 and sleeps while `sdp_ring_attr/sdp_vf0_rings` is absent
+  (lines 433–442). That attribute was missing and the launcher had a sleeping
+  child. The target kernel exposed `sdp_host_handshake_fn` and the two ring
+  attribute functions.
+
+### The next gate is SDP
+
+The historical [CN93xx host exchange](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_target/blob/43c260ad1f7beb25a15c4644c82995ef858f7d57/host/drivers/legacy/modules/driver/src/host/osi/cn93xx_pf_device.c#L1239-L1339)
+and the [target implementation](https://github.com/wkang2050/linux-yocto/blob/c21bc816fb909dc564eb2666e4635b64f0e8b9a6/drivers/soc/marvell/octeontx2-sdp/sdp.c#L1068-L1097)
+are GPL-2.0 references. The latter is a different Linux tree. It [publishes](https://github.com/wkang2050/linux-yocto/blob/c21bc816fb909dc564eb2666e4635b64f0e8b9a6/drivers/soc/marvell/octeontx2-sdp/sdp.c#L1317-L1337)
+a word whose fields are direction [1:0], rings per additional VF [9:2],
+VF0 rings [17:10], additional VFs [25:18] and PF start [33:26]. Decoding
+the live boot log gives direction 2, **64/1/48** in VF0/VFx/VF order and
+start 0. The independent device tree and VF capacity agree. The earlier
+SFOS log recorded **16/1/16 after negotiation**. The two observations describe
+different stages. The host ring count of zero precludes queue setup.
+
+The old host first claims ring 0 through a control write and exchanges
+information via the ring 0 packet counter. Marvell later [removed this
+exchange](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_target/commit/42ba435f5cb7258e4057033e44d8f72f5a7cbedb).
+The reference target creates the ring attributes and enables SR-IOV after a
+reply. No host access to that counter, ownership change or acknowledgement
+was attempted. The BSP cross-check below narrows the protocol question. Verify ring ownership,
+DMA isolation and recovery before any write. In particular do not echo the
+offer, issue the CN83XX SLI handshake, post HOST_READY, or apply the modern
+Marvell attach path. Recheck NWA publication after a separately reviewed handshake. Port tags,
+isolation, firewall traversal and traffic in either direction remain untested.
+
+### Cross-check against the Sophos BSP
+
+The two complete BSP archives were extracted from the already downloaded
+extents of the requested SFOS OSS image. Both archive digests were checked
+against the corresponding image extents. The download was incomplete at
+inspection time. This does not authenticate the complete ISO or establish
+that the files are identical to the installed firmware.
+
+* `BSP/kmods-marvell-host-0.1.0/kmods-marvell-host_0.1.0_b989471c68b1_dcc58f3.tar.gz`
+  SHA-256 `a4845464fd979dc9687f999213462a03ef7d9bdc1f0fc056b1fc3ea63a778077`.
+  Its Makefile selects `pports/drv` for normal operation. The x86-64 ELF
+  `octeon_drv.ko` there declares GPL and Linux 6.6.116 vermagic. SHA-256
+  `63fa3671472e7f7036b729b13c1dd714e958d7c0d05424d854e696fc787a25b1`.
+* `BSP/npuos-gpl-package-2026.0213-1238-56-v22.0.Maint.040.Luzon/`
+  contains the outer tar.bz2 with SHA-256
+  `7cade18d1555699a57dcbe54d46064864caeac8246ffc72d00028852e94c1e8f`.
+  Paths below are in its nested `gpl-package/gpl-pkg.tar.bz2` or the source
+  tarballs inside it. The manifest identifies Linux SDK 10.22.03,
+  `pcie_ep_octeontx` at `c5bf95b85650575727e0a81f4afbccb5eacdb63c`,
+  `sdk-ext-pcie-ep` at `d133e9c8125c15b01c3f595d4cd395d5286f002b+`
+  and `sdk-ext-sophos` at `7dfa1f060aeda1346c0b69ecc53b2516427e22c3`.
+  The consulted SDP and endpoint C files carry GPL-2.0 notices, while
+  `pcie_ep_octeontx.mk` names a proprietary licence. As with the
+  [CN83XX provenance rules](../octeontx/provenance.md), only interface facts
+  are recorded. No vendor implementation, binary or archive is distributed.
+
+The SDK's Linux 4.14.76 source differs from the running 4.14.207 kernel.
+In `drivers/soc/marvell/octeontx2-sdp/sdp.c`, unpatched `sdp_probe()`
+uses num_pf_rings and vf_rings[0]. Applying that interpretation to this
+device tree predicts 0xc00102, contradicted by the live log.
+`sdk-ext-pcie-ep/patches/octeontx2/linux/0001-modify-sdp-handshake-info.patch`
+selects vf_rings[0] and vf_rings[1] instead. Together with
+`sdk-ext-sophos/patches/octeontx2/cn96xx/marvell-bdk/0005-change-sdp-ring-reservation.patch`
+it predicts exactly **0xc10006**. The C function `sdp_host_handshake_fn()`
+at lines 1057–1085 acknowledges, creates the attributes and requests
+negotiated VFs plus one. An acknowledgement alone does not prove that the
+later operations succeeded.
+
+The shipped host module also differs from the generic example. Static
+inspection of its .text section shows `setup_cn93xx_octeon_pf_device()`
+at 0x1218b–0x121cb reading the MAC number and claiming the first ring.
+`octeon_wait_fw_info()` reads 64 bits at offset 0x10080 (0x10688), tests
+the direction, and on the first offer computes the VF start from the
+**offered** PF span. It packs the **requested** counts into the reply
+(0x107a7–0x107ff). This matches the CONFIG_PPORT branch of
+`host/drivers/legacy/modules/driver/src/host/osi/cn93xx_pf_device.c`.
+The inferred VF start is 64 even when the host uses only 16 PF rings.
+This distinction matters to future queue bounds. The TX2 branch of
+`xgs-bsp/scripts/x86/xgs-host-startup.sh` (8–9, 151–163) defaults both
+requests to the logical CPU count with separate caps of 48 VFs and 63
+instruction queues. Module defaults alone do not describe the SFOS run.
+
+In `sdk-ext-sophos/patches/custom/common/pcie_ep_octeontx`, patch 0031
+adds up to ten retries for an all-ones table version. The lab snapshot
+instead stops on the first failed read. The TX2 DPDK patch
+`octeontx2/common/dpdk/0004-sdp-override-pkind.patch` under the Sophos
+patch directory specifies PKIND 59, 64 metadata bytes and two private
+tag bytes. Neither the tag encoding nor the packet path was verified.
+
+Both `xgs-bsp/data/AMDA0203-0002R00.txt` and `AMDA0203-0002R05.txt`
+match all twelve previously recorded labels and LIF indices. Both assign
+1G to ports 1–4, 2.5G to 5–8 and 10G to F1–F4. The files differ in MDIO
+selection and LED polarity. SMBIOS revision 06 does not select one of
+these NPU files by itself.
+
+### Reproducing the diagnostics
+
+From the repository root on the development machine:
+
+    python3 tools/test-tx2-probe.py
+    python3 tools/tx2_probe.py --replay
+    python3 tools/tx2_probe.py --replay-opnsense
+    cc -std=c11 -O2 -Wall -Wextra -Werror tools/test-tx2-map.c -o /tmp/test-tx2-map
+    /tmp/test-tx2-map
+
+The C test checks 1,789 synthetic tables. A separate local run also checked the
+23 reconstructed words from the recorded fields against the same compiled validator.
+The Python replays compare recorded data.
+Neither accesses the endpoint. Keep a fresh private build directory and all
+inputs on the development computer. Use a disposable, offline amd64 guest
+booted from the matching OPNsense serial image. For this run:
+
+* `uname -v` was `FreeBSD 15.1-RELEASE-p1 stable/26.7-n283674-12334a596709 SMP`,
+  kern.osreldate 1501000. The build guest and appliance kernel files had
+  identical SHA-256 digests. Both had FreeBSD clang 19.1.7. The live
+  appliance had Python 3.13.14 and make, with neither Git nor /usr/src/sys.
+* The [source commit](https://github.com/opnsense/src/commit/12334a596709d195acb73f0f069da82c570a3d84)
+  has sys tree `199dcdc17578f46a708bf89ff743a683733c675a`. The
+  [archive used here](https://codeload.github.com/opnsense/src/tar.gz/12334a596709)
+  had SHA-256 `19d3ada82cc0088c71e0dd5a55477e465ecd01396f9122d361b67cc889626626`.
+  Verify the archive before extraction. A path containing a revision alone
+  does not authenticate its contents.
+
+In the matching guest, with the verified source archive named
+`src-12334a596709.tar.gz` in the working directory and the repository
+files in place, run in a fresh copy:
+
+    DST="$PWD/src-26.7-12334a596709"
+    NONET=1 SRCPOOL="$PWD" DST="$DST" sh contrib/npuep/fetch-sources.sh
+    SYSDIR="$DST/sys" sh contrib/octep_tx2/build.sh
+    cd contrib/octep_tx2
+    cc -O2 -Wall -Wextra -Werror -o survey survey.c
+    uname -v | cmp - octep_tx2.ko.kernel
+    nm -u octep_tx2.ko
+    sha256 /boot/kernel/kernel octep_tx2.ko survey inspect.sh
+
+Check all strong undefined symbols against `nm -D /boot/kernel/kernel` in
+the guest. Copy only the diagnostic files to a private tmpfs directory on
+the isolated appliance. Keep the module, stamp, survey and
+[inspection script](../../contrib/octep_tx2/inspect.sh) together. Verify the
+script's digest separately. Run the Python probe first. Confirm the PF is
+unattached, memory decoding alone is enabled, SR-IOV is off and the link
+and AER summary are stable. Rediscover the selector every time.
+
+    python3 tools/tx2_probe.py --live
+    pciconf -a <selector>
+    pciconf -lbc <selector>
+    pciconf -r -h <selector> 4
+
+[Survey](../../contrib/octep_tx2/survey.c) maps BAR0 read-only via
+[PCIOCBARMMAP](https://github.com/opnsense/src/blob/12334a596709/sys/dev/pci/pci_user.c#L949-L1018).
+Flags are zero. FreeBSD requires an O_RDWR descriptor. Leave securelevel
+unchanged if access is denied. Run `./survey --scratch` first. Only the exact
+recorded word permits the optional `./survey --rings` reads. Exit 2 means
+a different scratch value, exit 1 an inspection error. Zero rings block
+queue setup even when the survey succeeds.
+
+**BAR4 can stall the host during a concurrent NPU reset.** Only proceed on a
+stable isolated lab system with independent recovery available. The
+[one-shot module](../../contrib/octep_tx2/octep_tx2.c) repeats the full scratch
+check immediately before each BAR4 read with local interrupts disabled,
+following the [CN83XX reset finding](../../contrib/octep/octep.c#L196-L215).
+This narrows the race. It cannot eliminate it. The module maps fixed pages,
+accepts only the profiled table, never follows offsets into other pages and
+releases all mappings before returning. It registers no PCI driver.
+
+    sh inspect.sh "$kernel_sha256" "$module_sha256" "$survey_sha256"
+    dmesg | grep 'octep_tx2'
+    kldstat -q -n octep_tx2.ko
+    pciconf -a <selector>
+
+Keep the raw PCI listing private because it can contain a serial number.
+Use digests from the trusted build machine. The last two checks should show
+the module absent and PF unattached. Verify PCI command, link and AER again.
+A successful snapshot establishes neither stable liveness nor a usable datapath.
+
+### Test history and limits
+
+The standalone survey had identical SHA-256 digests in the build guest and
+on the appliance. Static inspection confirmed 64-bit loads for its BAR0 CSRs.
+The Python test suite passed 15 original cases on the appliance and 17 after
+the capability bounds fix. The final 20-case suite ran on the development host.
+
+The initial module (SHA-256
+`38f44ea9e5d4bfb9b7f9364e2e14df9b383ba85e23f2207c0f633517b8e133e3`)
+loaded and unloaded on hardware. The loader reported missing .SUNW_ctf
+(error 79). The snapshot above completed. Subsequent builds added explicit
+SR-IOV and BAR type checks. Enabling CTF alone left no type data. Compiling
+with DWARF 4 produced .SUNW_ctf. Two clean native VM builds of that revision
+were identical (SHA-256
+`a0557d1f79f9d8064cf837166af45516775949fc2a10610ff0a95e2150f9b138`).
+The VM rejected a wrong module hash and a non-Sophos system before load.
+
+The external serial console stopped returning data during transfer of the
+revised build, before extraction or load. The cause is unknown. A prior
+two-second measurement showed roughly 197,000 interrupts per second on each
+of uart0 and uart2. Do not infer a kernel crash from lost serial output.
+The USB serial adapter subsequently re-enumerated. A new serial session
+remained silent. The development computer later reported a 1 Gbit/s link,
+but an isolated DHCP request and a check of the default LAN address did not
+establish access. Re-establish access, discard the unverified transfer and
+retest the revised module before relying on it. No reboot or persistence test was performed.
 
 ## What is known without the hardware
 
@@ -121,8 +412,8 @@ declares a fourth.
 `board.sh` and `scripts/xgs/models.py` name every model of the range, this family's too, by the host's
 SMBIOS system version - `<number>[W]r<revision>` under the system product `XGS`, the key the vendor's
 own installer picks a model by. On one of these `board.sh` prints `<system version> octeontx2 nodriver`
-and exits 2, and the installer says which model it is and why, and installs nothing. Every script that
-touches the hardware acts only on the two families with a driver, so nothing runs on it. The problem
+and exits 2, and the installer says which model it is and why, and installs nothing. The installed hardware scripts
+act only on the two supported families. The TX2 lab tools require a separate manual invocation. The problem
 reporter expects no driver there either, and a report from one names its board by that system version.
 `models.py --json` gives its model, family, its coprocessor where a board file names it and `driver: null`, and no ports.
 
@@ -142,7 +433,7 @@ physical memory without mapping it.
 
 | material | detail |
 |---|---|
-| hardware | XGS 4500r1 under SFOS only |
+| hardware | XGS 4500r1 under SFOS and OPNsense 26.7 |
 | fast path | `usfp` for this family, **6.8 MB, with full symbols and DWARF** |
 | firmware | U-Boot for `xgs1ul`, `xgs1ul_4x80`, `xgs2u`, `xgs2ub`, both BSP versions |
 | launcher | `usfp_startup_octtx2.sh`, and `DP_1UL/2U/2UB_STARTUP_SCRIPT` in `dp_startup.conf` |
