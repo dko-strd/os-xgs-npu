@@ -57,6 +57,27 @@ TX2 lab check of the table location, version and channel layout before any queue
 The first packet test needs both directions on one direct cage and one switched copper port,
 with port isolation checked before introducing VLANs or offload.
 
+### Reading the PCI status
+
+Run the [probe](../../tools/tx2_probe.py) with Python 3.9 or later from the repository root.
+The offline mode uses the recorded fields above and works without an appliance.
+
+    python3 tools/tx2_probe.py --replay
+
+On an isolated FreeBSD or OPNsense lab XGS 4500r1, the live mode checks SMBIOS product and
+revision, selects exactly one physical function using `pciconf -l`, then uses `pciconf -r` for
+extended capability headers, VSEC IDs and the firmware status field. It never loads a module,
+accesses BAR memory or sets the ready bit. Access restrictions on /dev/pci or the system
+securelevel may prevent the read. A failed read is an error, never a zero status sample.
+
+    python3 tools/tx2_probe.py --live
+
+Exit 0 means the inspection completed. A missing VSEC yields null for both the offset and
+status. Only status 1 sets `marvell_ready` to true. This describes one check in the reference
+driver. It says nothing about the mailbox, link state or packet delivery. The `driver` field
+stays null because this project has no TX2 network driver. Only replay reports a candidate
+table offset, since only the startup log supplied the scratch value.
+
 ## What is known without the hardware
 
 The target-side kernel modules are **the same build** as OCTEON TX's. Checked on the BSP: all 105
