@@ -198,11 +198,14 @@ isolation, firewall traversal and traffic in either direction remain untested.
 
 ### Cross-check against the Sophos BSP
 
-The two complete BSP archives were extracted from the already downloaded
-extents of the requested SFOS OSS image. Both archive digests were checked
-against the corresponding image extents. The download was incomplete at
-inspection time. This does not authenticate the complete ISO or establish
-that the files are identical to the installed firmware.
+The first inspection used the complete BSP extents of a partial download.
+After the download finished, the length of `SFOS_OSS-22.0.3_MR-3-576.iso`
+matched its declared 1,360,232 blocks of 2,048 bytes (2,785,755,136 bytes).
+The local SHA-256 was
+`4faf2ecfcb18628476ebaf20a48c15f7ebe2380b43c93ea0cb4344cc5cd52552`.
+All six files in the three BSP subdirectories matched the initial extraction
+byte for byte. This digest identifies the local image. No independent vendor
+digest or comparison with the installed firmware was available.
 
 * `BSP/kmods-marvell-host-0.1.0/kmods-marvell-host_0.1.0_b989471c68b1_dcc58f3.tar.gz`
   SHA-256 `a4845464fd979dc9687f999213462a03ef7d9bdc1f0fc056b1fc3ea63a778077`.
@@ -260,6 +263,46 @@ match all twelve previously recorded labels and LIF indices. Both assign
 1G to ports 1–4, 2.5G to 5–8 and 10G to F1–F4. The files differ in MDIO
 selection and LED polarity. SMBIOS revision 06 does not select one of
 these NPU files by itself.
+
+### NetAgent and switch tags in the complete image
+
+The additional archive `Warhol/WARHOL_usfp-0.0.1/usfp-firewall_0.0.1_87418fe0d5_6a7f73de.tar.gz`
+has SHA-256 `6e2a2a606551a9228ef39aecb44877763b18c2c3e80319ad99d3ea6b9d941627`.
+Use the files under `usfp-firewall-npu/opt/sophos/usfp/octtx2/` for this
+board. Static inspection established the following checks, without running
+the extracted launcher or loading vendor modules.
+
+1. `usfp_startup_octtx2.sh` (433–442) repeats the wait for the a0f6 SDP
+   attribute seen on the live NPU. The XGS 4500 branch (457–467) uses the
+   default 16 transmit queues and sets 18 available cores. These settings
+   alone say nothing about how many host queues have been configured.
+2. In `dump_qlm_info()` (311–353) the launcher adds a0f7 devices to its SDP
+   list and requires `/sys/kernel/nwa_ports_info/ready` to equal 1. It matches
+   QLM, lane and lane count before selecting a switch header for type 2.
+   This target-side readiness check is separate from the host mailbox check.
+3. In the nested BSP `netagent.tar.bz2`, the host function
+   `nwa_host_mailbox_register_client()` in `module-host/mv_nwa_host.c`
+   (226–246) requires both **0xcafebabe at offset 0** and **0x34 at offset 4**.
+   The observed zeros fail both tests. After registration, `nwa_get_pports_info()`
+   (297–341) obtains each tag from the SWITCH_INIT reply. Validate response
+   bounds, version, record count and uniqueness before using any tag.
+
+The 6,851,728-byte AArch64 `usfp` ELF has SHA-256
+`8410e2e42f0a375c1d2a1da6c4b875c34467ecb7ba74b7ef208def7ef5b5b931`.
+Its `prep_mbuf_for_app_soc_switch_edsa()` at 0x888280 reads a 16-byte
+extended DSA header after the two Ethernet addresses. For a forward frame
+it constructs internal metadata with the switch flag in bit 15, trunk flag
+in bit 14, switch port in bits 13–8 and switch device in bits 7–5. This
+agrees with the OCTEONTX2 code in `common/lib/soc_agent/soc_agent_tag.c`
+and `soc_agent_core.h` from `sources-dpdk_app-SDK10.22.03.tar.bz2`.
+The accompanying `soc_agent.h` defines a two-byte port tag and 64 bytes of
+metadata. These Marvell files carry limited-use notices. Only interface
+observations are recorded here.
+
+The internal tag layout is a hypothesis for future packet tests. Neither
+its byte order across the PCIe interface nor the value associated with a
+particular physical jack has been measured. Compare the returned NetAgent
+tags with isolated ingress on each jack before assigning any interfaces.
 
 ### Reproducing the diagnostics
 
@@ -437,7 +480,7 @@ physical memory without mapping it.
 | fast path | `usfp` for this family, **6.8 MB, with full symbols and DWARF** |
 | firmware | U-Boot for `xgs1ul`, `xgs1ul_4x80`, `xgs2u`, `xgs2ub`, both BSP versions |
 | launcher | `usfp_startup_octtx2.sh`, and `DP_1UL/2U/2UB_STARTUP_SCRIPT` in `dp_startup.conf` |
-| source | the shared GPL drop, whose `sources-dpdk_app` builds this same application |
+| source | the SDK archive includes SoC agent code and sample applications. A complete source rebuild of the shipped `usfp` remains unverified |
 
 The symbols are the point. Most of what this project learned about OCTEON TX was recovered from the
 equivalent binary, so a reader with no CN9xxx hardware can still establish the message numbering, the
