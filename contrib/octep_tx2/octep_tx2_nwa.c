@@ -8,40 +8,10 @@
  * XGS 4500r1 NetAgent discovery only. Keep the octep turn/acknowledge
  * discipline. The TX2 agent polls, so there is no doorbell or DMA.
  */
-#include "tx2_companion.h"
-#include "tx2_discover.h"
+#include "tx2_mailbox.h"
 #include <sys/sbuf.h>
 
 static struct tx2_discovery discovery;
-
-static int
-tx2_mb_read(void *arg, unsigned off, uint32_t *word)
-{
-	struct tx2_softc *sc = arg;
-	uint64_t val;
-
-	if (off >= TX2_MB_REPLY + TX2_NWA_INIT_BYTES ||
-	    tx2_read(sc->page, 3, off, 4, &val) != 0)
-		return (EIO);
-	*word = val;
-	return (0);
-}
-
-static int
-tx2_mb_check(void *arg)
-{
-	struct tx2_softc *sc = arg;
-	uint32_t word;
-
-	sx_assert(&sc->lock, SA_XLOCKED);
-	if (stopping || sc->lab.offer.trace.phase != TX2_SDP_ACK_SEEN ||
-	    !sc->state.ready || sc->state.fw.cookie != TX2_MB_COOKIE ||
-	    sc->state.fw.body != TX2_MB_BODY || tx2_stopped_pair(sc) ||
-	    tx2_mb_read(sc, 0, &word) || word != TX2_MB_COOKIE ||
-	    tx2_mb_read(sc, 4, &word) || word != TX2_MB_BODY)
-		return (ENXIO);
-	return (0);
-}
 
 /* No user-supplied offsets, lengths, commands, tags or values. */
 static int
@@ -49,9 +19,7 @@ tx2_mb_post(void *arg, enum tx2_mb_action action)
 {
 	struct tx2_softc *sc = arg;
 	unsigned off;
-	uint32_t value, status, turn;
-	register_t flags;
-	bool valid;
+	uint32_t value;
 
 	switch (action) {
 	case TX2_MB_LENGTH:
@@ -73,42 +41,7 @@ tx2_mb_post(void *arg, enum tx2_mb_action action)
 	default:
 		return (EINVAL);
 	}
-	if (tx2_mb_check(sc) || tx2_mb_read(sc, TX2_MB_STATUS, &status) ||
-	    tx2_mb_read(sc, TX2_MB_TURN, &turn) ||
-	    status != (action == TX2_MB_ACK) || turn != (action == TX2_MB_ACK))
-		return (EBUSY);
-	flags = intr_disable();
-	bus_space_barrier(X86_BUS_SPACE_MEM, sc->page[3].handle, 0, PAGE_SIZE,
-	    BUS_SPACE_BARRIER_READ | BUS_SPACE_BARRIER_WRITE);
-	valid = bus_read_8(sc->bar0, TX2_SCRATCH) == TX2_EXPECTED_SCRATCH;
-	if (valid) {
-		bus_space_write_4(X86_BUS_SPACE_MEM, sc->page[3].handle, off, value);
-		bus_space_barrier(X86_BUS_SPACE_MEM, sc->page[3].handle, 0, PAGE_SIZE,
-		    BUS_SPACE_BARRIER_READ | BUS_SPACE_BARRIER_WRITE);
-	}
-	intr_restore(flags);
-	return (valid ? 0 : EIO);
-}
-
-static int
-tx2_mb_wait(void *arg, uint32_t expected)
-{
-	struct tx2_softc *sc = arg;
-	uint32_t status;
-	sbintime_t until = sbinuptime() + (expected ? 30 * SBT_1S : SBT_1S);
-
-	do {
-		if (!tx2_ring_state(sc, TX2_CLAIM_CTL) ||
-		    tx2_mb_read(sc, TX2_MB_STATUS, &status) || status > 1)
-			return (EIO);
-		if (status == expected) {
-			bus_space_barrier(X86_BUS_SPACE_MEM, sc->page[3].handle, 0, PAGE_SIZE,
-			    BUS_SPACE_BARRIER_READ | BUS_SPACE_BARRIER_WRITE);
-			return (0);
-		}
-		pause("tx2nwa", 1);
-	} while (sbinuptime() < until);
-	return (ETIMEDOUT);
+	return (tx2_mb_store(sc, off, value, action == TX2_MB_ACK ? 1 : 0));
 }
 
 static int
