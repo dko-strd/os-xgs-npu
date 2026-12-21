@@ -153,7 +153,7 @@ tx2_dma_check(device_t dev, bus_dma_tag_t tag)
 	return (0);
 }
 
-#ifndef TX2_REPLY_TEST
+#ifndef TX2_COMPANION
 /*
  * Called once, with the newbus topology stable. Require normal busdma
  * selection and a fresh requester. A bus-supplied parent tag is retained

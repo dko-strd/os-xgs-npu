@@ -93,4 +93,56 @@ tx2_companion_scan(struct tx2_softc *sc)
 	return (0);
 }
 
+/* Each companion has a private context and pins the same PF. */
+static struct tx2_softc *parent;
+static struct sysctl_ctx_list ctx;
+static bool stopping;
+
+static int
+tx2_companion_event(int event, int (*register_nodes)(struct tx2_softc *), bool *attempted)
+{
+	int error;
+
+	switch (event) {
+	case MOD_LOAD:
+		bus_topo_lock();
+		parent = tx2_claimed_pf();
+		bus_topo_unlock();
+		if (parent == NULL)
+			return (ENXIO);
+		error = register_nodes(parent);
+		if (error == 0)
+			return (0);
+		break;
+	case MOD_UNLOAD:
+	case MOD_QUIESCE:
+		if (parent == NULL)
+			return (0);
+		sx_xlock(&parent->lock);
+		if (*attempted) {
+			sx_xunlock(&parent->lock);
+			return (EBUSY);
+		}
+		if (event == MOD_QUIESCE) {
+			sx_xunlock(&parent->lock);
+			return (0);
+		}
+		stopping = true;
+		sx_xunlock(&parent->lock);
+		error = 0;
+		break;
+	case MOD_SHUTDOWN:
+		return (0);
+	default:
+		return (EOPNOTSUPP);
+	}
+	if (sysctl_ctx_free(&ctx) != 0)
+		return (EBUSY);
+	bus_topo_lock();
+	device_unbusy(parent->dev);
+	bus_topo_unlock();
+	parent = NULL;
+	return (error);
+}
+
 #endif

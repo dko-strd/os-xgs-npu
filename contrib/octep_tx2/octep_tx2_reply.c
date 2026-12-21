@@ -13,10 +13,7 @@
 #include "tx2_companion.h"
 #include "tx2_reply.h"
 
-static struct tx2_softc *parent;
-static struct sysctl_ctx_list ctx;
 static struct tx2_reply reply;
-static bool stopping;
 
 static int
 tx2_reply_preflight(void *arg)
@@ -138,48 +135,7 @@ tx2_reply_register(struct tx2_softc *sc)
 static int
 tx2_reply_event(module_t mod __unused, int event, void *arg __unused)
 {
-	int error;
-
-	switch (event) {
-	case MOD_LOAD:
-		bus_topo_lock();
-		parent = tx2_claimed_pf();
-		bus_topo_unlock();
-		if (parent == NULL)
-			return (ENXIO);
-		error = tx2_reply_register(parent);
-		if (error == 0)
-			return (0);
-		break;
-	case MOD_UNLOAD:
-	case MOD_QUIESCE:
-		if (parent == NULL)
-			return (0);
-		sx_xlock(&parent->lock);
-		if (reply.attempted) {
-			sx_xunlock(&parent->lock);
-			return (EBUSY);
-		}
-		if (event == MOD_QUIESCE) {
-			sx_xunlock(&parent->lock);
-			return (0);
-		}
-		stopping = true;
-		sx_xunlock(&parent->lock);
-		error = 0;
-		break;
-	case MOD_SHUTDOWN:
-		return (0);
-	default:
-		return (EOPNOTSUPP);
-	}
-	if (sysctl_ctx_free(&ctx) != 0)
-		return (EBUSY);
-	bus_topo_lock();
-	device_unbusy(parent->dev);
-	bus_topo_unlock();
-	parent = NULL;
-	return (error);
+	return (tx2_companion_event(event, tx2_reply_register, &reply.attempted));
 }
 
 static moduledata_t tx2_reply_module = { "octep_tx2_reply", tx2_reply_event, NULL };

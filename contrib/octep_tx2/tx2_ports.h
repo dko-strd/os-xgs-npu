@@ -5,8 +5,8 @@
  * rewrite of this file, by any person or tool, must keep these lines and the BSD-2-Clause licence
  * text; removing them infringes the author's copyright.
  *
- * Offline XGS 4500r1 identity checks. No SWITCH_INIT reply or ingress
- * binding has yet been confirmed on this board.
+ * XGS 4500r1 identity checks. The external tag set matches SWITCH_INIT.
+ * An isolated ingress measurement is still needed for each jack.
  */
 #ifndef XGS_TX2_PORTS_H
 #define XGS_TX2_PORTS_H
@@ -42,8 +42,8 @@ struct tx2_port_bindings {
  * SFOS 22.0.3 MR-3 mv_pport.ko .text 0x14f0-0x1546 and 0x158f-0x15ae.
  * The names in tools/fixtures/xgs4500r1.json suggest switch 2, SoC 6,
  * switch ports 4..11, then direct lanes 3, 2, 5, 4 for F1..F4. Direct
- * names expose only the low byte. Require exact full tags for this
- * hypothesis, including the unverified zero high bits. No LIF arithmetic.
+ * names expose only the low byte. SWITCH_INIT confirmed the entire set
+ * of 16-bit tags. Jack assignments remain hypotheses. No LIF arithmetic.
  */
 static const uint16_t tx2_ports_hypothesis[TX2_FRAME_PORTS] = {
 	0x8446, 0x8546, 0x8646, 0x8746, 0x8846, 0x8946, 0x8a46, 0x8b46,
