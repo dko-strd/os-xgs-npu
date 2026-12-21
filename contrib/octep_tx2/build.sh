@@ -9,6 +9,12 @@
 # Lab builds only. Use the result of contrib/npuep/fetch-sources.sh.
 set -eu
 cd "$(dirname "$0")"
+unset TX2_PF_DRIVER
+case "$#:${1-}" in
+    0:) module=octep_tx2.ko ;;
+    1:pf) module=octep_tx2_pf.ko; export TX2_PF_DRIVER=1 ;;
+    *) echo "usage: sh build.sh [pf]" >&2; exit 64 ;;
+esac
 : "${SYSDIR:?set SYSDIR to the matching OPNsense sys directory}"
 kernel=$(uname -v)
 revision=$(printf '%s\n' "$kernel" | sed -nE 's/.*-n[0-9]+-([a-f0-9]+) .*/\1/p')
@@ -18,12 +24,12 @@ case "$SYSDIR" in
     *) echo "Expected ...-$revision/sys" >&2; exit 1 ;;
 esac
 test "$(awk '/^#define[[:space:]]+__FreeBSD_version/{print $3}' "$SYSDIR/sys/param.h")" = "$(sysctl -n kern.osreldate)"
-rm -f octep_tx2.ko.kernel
+rm -f "$module.kernel"
 make WITH_CTF=1 SYSDIR="$SYSDIR" clean
 make WITH_CTF=1 SYSDIR="$SYSDIR"
-symbols=$(nm -u octep_tx2.ko)
+symbols=$(nm -u "$module")
 if printf '%s\n' "$symbols" | grep -E ' (octep_|tx2_)'; then
     echo "Unresolved internal symbols" >&2
     exit 1
 fi
-printf '%s\n' "$kernel" > octep_tx2.ko.kernel
+printf '%s\n' "$kernel" > "$module.kernel"

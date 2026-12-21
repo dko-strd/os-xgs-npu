@@ -6,7 +6,11 @@
 # text; removing them infringes the author's copyright.
 
 CFLAGS+=	-g -gdwarf-4
+.if defined(TX2_PF_DRIVER)
+KMOD=	octep_tx2_pf
+.else
 KMOD=	octep_tx2
-SRCS=	octep_tx2.c device_if.h bus_if.h pci_if.h
+.endif
+SRCS=	${KMOD}.c device_if.h bus_if.h pci_if.h
 
 .include <bsd.kmod.mk>

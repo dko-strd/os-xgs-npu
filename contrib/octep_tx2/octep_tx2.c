@@ -20,91 +20,21 @@
 #include <dev/pci/pcireg.h>
 #include <dev/pci/pcivar.h>
 
-#include "tx2.h"
-
-#ifndef __amd64__
-#error "XGS 4500r1 inspection requires amd64"
-#endif
-
-struct tx2_page {
-	bus_space_handle_t handle;
-	unsigned offset;
-};
-
-static bool
-tx2_model(const char *key, const char *expected)
-{
-	char buf[128];
-
-	return (getenv_string(key, buf, sizeof(buf)) && strcmp(buf, expected) == 0);
-}
-
-static int
-tx2_bar(device_t dev, int number, rman_res_t size, rman_res_t *base)
-{
-	int rid = PCIR_BAR(number);
-	struct pci_map *bar = pci_find_bar(dev, rid);
-	rman_res_t start, length;
-
-	if (bar == NULL || !PCI_BAR_MEM(bar->pm_value) ||
-	    (bar->pm_value & PCIM_BAR_MEM_TYPE) != PCIM_BAR_MEM_64 ||
-	    !pci_bar_enabled(dev, bar) || bar->pm_size >= 64 ||
-	    (1ULL << bar->pm_size) != size ||
-	    bus_get_resource(dev, SYS_RES_MEMORY, rid, &start, &length) != 0 ||
-	    length != size || start == 0 || (start & (size - 1)) != 0 ||
-	    start != (bar->pm_value & PCIM_BAR_MEM_BASE) ||
-	    pci_read_config(dev, rid, 4) != (uint32_t)bar->pm_value ||
-	    pci_read_config(dev, rid + 4, 4) != (bar->pm_value >> 32))
-		return (ENXIO);
-	return (bus_translate_resource(dev, SYS_RES_MEMORY, start, base));
-}
-
-/*
- * As in octep_bar2_open(), narrow the reset race to one pair of reads.
- * Recheck the entire scratch word before every access. The caller only
- * maps fixed pages for the table and two headers, never the GICD page.
- */
-static int
-tx2_read(struct tx2_page *pages, unsigned which, unsigned off, unsigned width,
-    uint64_t *value)
-{
-	register_t flags;
-	uint64_t word;
-
-	if (which < 1 || which > 3 || (width != 4 && width != 8) ||
-	    off > PAGE_SIZE - width || off % width != 0)
-		return (EINVAL);
-	flags = intr_disable();
-	word = bus_space_read_8(X86_BUS_SPACE_MEM, pages[0].handle,
-	    TX2_SCRATCH & PAGE_MASK);
-	if (word == TX2_EXPECTED_SCRATCH) {
-		if (width == 4)
-			*value = bus_space_read_4(X86_BUS_SPACE_MEM, pages[which].handle, off);
-		else
-			*value = bus_space_read_8(X86_BUS_SPACE_MEM, pages[which].handle, off);
-	}
-	intr_restore(flags);
-	if (word != TX2_EXPECTED_SCRATCH ||
-	    *value == (width == 4 ? UINT32_MAX : UINT64_MAX))
-		return (EIO);
-	return (0);
-}
+#include "tx2_pci.h"
 
 static int
 tx2_snapshot(struct tx2_page *pages)
 {
-	uint32_t words[TX2_MAP_WORDS];
-	uint64_t value, host, target, cookie, body;
+	struct tx2_firmware fw = { 0 };
+	const uint32_t *words = fw.map;
 	const char *names[] = { "control", "mgmt-netdev", "nwa", "rpc", "unused" };
+	int error;
 
-	for (unsigned i = 0; i < TX2_MAP_WORDS; i++) {
-		if (tx2_read(pages, 1, i * 4, 4, &value) != 0)
-			return (EIO);
-		words[i] = value;
-		if (i == 0 && value != TX2_MAP_VERSION) {
-			printf("octep_tx2: unsupported BAR4 table version %#jx\n", (uintmax_t)value);
-			return (EINVAL);
-		}
+	error = tx2_collect(pages, &fw);
+	if (error != 0) {
+		if (error == EINVAL && words[0] != TX2_MAP_VERSION)
+			printf("octep_tx2: unsupported BAR4 table version %#x\n", words[0]);
+		return (error);
 	}
 	printf("octep_tx2: BAR4+%#x version 0.2 PEM %u GICD %#x\n",
 	    TX2_TABLE_OFFSET, words[22] & 0xff, words[21]);
@@ -113,16 +43,8 @@ tx2_snapshot(struct tx2_page *pages)
 		printf("octep_tx2: %s offset=%#x size=%#x first=%u count=%u\n",
 		    names[i], e[0], e[1], e[2], e[3]);
 	}
-	if (!tx2_valid_map(words))
-		return (EINVAL);
-	if (tx2_read(pages, 2, 128, 8, &host) ||
-	    tx2_read(pages, 2, 256, 8, &target) ||
-	    tx2_read(pages, 3, 0, 4, &cookie) ||
-	    tx2_read(pages, 3, 4, 4, &body) ||
-	    tx2_read(pages, 1, 0, 4, &value) || value != TX2_MAP_VERSION)
-		return (EIO);
 	printf("octep_tx2: mgmt host=%ju target=%ju nwa cookie=%#jx body=%#jx\n",
-	    (uintmax_t)host, (uintmax_t)target, (uintmax_t)cookie, (uintmax_t)body);
+	    (uintmax_t)fw.host, (uintmax_t)fw.target, (uintmax_t)fw.cookie, (uintmax_t)fw.body);
 	return (0);
 }
 
