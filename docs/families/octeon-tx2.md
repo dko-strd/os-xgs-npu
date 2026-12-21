@@ -1,11 +1,11 @@
-<!-- reviewed: 2026-12-18 -->
+<!-- reviewed: 2026-12-21 -->
 # OCTEON TX2 - Marvell CN9xxx
 
     PCI id     177d:b200   (VF 177d:b203)
-    driver     no network driver, opt-in read-only lab diagnostics
+    driver     octep_tx2_pf (lab only), no network interfaces yet
     platforms  xgs1ul, xgs1ul_4x80, xgs2u, xgs2ub
     hardware   XGS 4500r1 under SFOS and OPNsense 26.7
-    state      BAR4 table and target status observed, no PCI attach or packet test
+    state      FreeBSD PF attach, guarded BAR4 scan and detach tested on XGS 4500r1
 
 ## XGS 4500r1 under SFOS
 
@@ -466,8 +466,8 @@ No credentials or commands were sent to the NPU. The host tty settings
 were restored and the scratch word was unchanged.
 
 At 50 Hz a 20 ms polling interval can span about 230 bytes at 115200
-baud, 8N1. Receive overrun is a hypothesis. A future comparison could
-raise `debug.uart_poll_freq` at the loader while retaining forced polling.
+baud, 8N1. Receive overrun is a hypothesis. The next boot raised
+`debug.uart_poll_freq` at the loader while retaining forced polling.
 The measured kernel tick rate was 1000 Hz. Check the actual interval
 in `uart_intr()` at `hz / uart_poll_freq` before choosing a value.
 
@@ -527,6 +527,102 @@ the development computer and in the FreeBSD shell with clang 19.1.7.
 The trace tests cover reordered events, stale offers, duplicate ACKs,
 zero, all ones and every one-bit mutation of each of the three words.
 The snapshot module does not include this offline validator.
+
+## First native PF attachment on 2026-12-21
+
+### Console and target
+
+With the same RAM image, use the following settings at the loader prompt.
+The first reboot missed the loader and stalled during startup. The next
+boot reached the single-user shell in about 36 seconds.
+
+    set debug.uart_force_poll=1
+    set debug.uart_poll_freq=1000
+    show debug.uart_force_poll
+    show debug.uart_poll_freq
+    boot -sv
+
+All three UARTs reported 1000 Hz polling. `vmstat -i` showed 1,005 total
+interrupts/s, 994 on HPET and no UART entries. The internal console on
+`/dev/cuau2` returned a complete 49-byte login prompt. Longer responses
+can still lose bytes. Pace requests, check the echo before sending Return
+and check bulk results against a digest from the other end. Restore the
+tty and verify logout. Only the dedicated Intel jack was connected.
+
+The target again reported Linux 4.14.207-10.22.03 aarch64, PEM 2 and
+EPF 8. Both `/sys/kernel/nwa_ports_info/ready` and
+`/sys/kernel/nwa_switch_info/ready` returned 1. The respective counts
+were 7 and 3. The current port, switch and switch port selectors were
+all -1. Reading the unselected port and switch returned EINVAL. No
+selector was written. `/sys/module/mgmt_net/version` returned 1.0.0,
+`mvmgmt0` was down, and the target log contained one `Ring info 0xc10006`
+and no negotiated counts. No SDP ring attributes or running `usfp` were
+found. NetAgent was running with one thread sleeping, two System V shared
+memory mappings and no visible /dev/mem mapping at the time sampled.
+
+Static inspection of the target ELF modules from this boot adds two
+checks. SHA-256 identified `mv_nwa_target.ko` as
+`924a617f1c44c148b3383f0557ecf233880e0f64197283fabfb8e54928e14a06`
+and `pcie_ep.ko` as
+`84a15f1f50df6136070d28fca50b429cec1107d59bc4e72a509a591a22e5968a`.
+In the former, `nwa_get_pcie_mailbox_addr()` calls
+`mv_get_facility_handle` and `mv_get_bar_mem_map` (.text 0xf44 and
+0xf8c) and caches the result at 0xfa0 for `nwa_addr_show()` (0x10d8).
+There is no import of the latter module's `nwa_internal_addr`. The BSP's
+control interrupt handler sets that variable in
+`target/drivers/pcie_ep/src/ep_base.c` (87–111). This does not establish
+any need to trigger that handler or write test patterns into the facilities.
+
+The `usfp` ELF above distinguishes NWA_PCIE_MAILBOX (0) and
+NWA_DPDK_AP_MAILBOX (2) in DWARF. Its `main()` at 0x406cfc–0x406d24
+registers and marks **2** ready. Whether NetAgent waits for that local
+channel before publishing mailbox 0 remains open.
+
+### Newbus driver
+
+The opt-in [PF driver](../../contrib/octep_tx2/octep_tx2_pf.c) follows
+the [CN83XX lifecycle](../../contrib/octep/octep.c). It has a separate
+probe and register layout. It uses the same [guarded reads](../../contrib/octep_tx2/tx2_pci.h)
+as the standalone lab module. The standalone build is still the default.
+Build the PF in the matching guest using the source procedure above.
+
+    SYSDIR="$DST/sys" sh contrib/octep_tx2/build.sh pf
+    cd contrib/octep_tx2
+    uname -v | cmp - octep_tx2_pf.ko.kernel
+    nm -u octep_tx2_pf.ko
+    sha256 /boot/kernel/kernel octep_tx2_pf.ko
+
+The build guest matched the appliance kernel digest above. All strong
+imports resolved against the kernel exports and the module carried CTF.
+The module loaded and unloaded in the guest without attaching a device.
+Copy the module and its stamp to the appliance tmpfs, verify both digests
+and the full stamp again, then repeat the PCI and ring checks above.
+Never load the standalone module and PF driver together.
+
+Loading a PCI driver affects other unbound devices too. FreeBSD
+[`pci_driver_added()`](https://github.com/opnsense/src/blob/12334a596709/sys/dev/pci/pci.c#L4808-L4831)
+calls `pci_cfg_restore()` during reprobe. The PF driver does not enable
+bus mastering. Reading its sysctls returns cached results. Only request
+the BAR4 scan on a stable NPU, with the reset hazard described above.
+
+    kldload ./octep_tx2_pf.ko
+    sysctl dev.octep_tx2.0.status
+    sysctl dev.octep_tx2.0.rescan=1
+    sysctl dev.octep_tx2.0.ready dev.octep_tx2.0.status
+    kldunload octep_tx2_pf
+
+The first hardware build's module SHA-256 was
+`e844b9d19ac15d4734345bee632a3143790b89c508a4f5c586c3177bcbf3a2f8`.
+The b200 PF attached as `octep_tx20` with scratch `0x02000000abcdabcd`
+and map_valid=0. Writing 2 to rescan returned EINVAL and left ready=0.
+Writing 1 returned success and ready=1. The v0.2 map, PEM 2, SPIs
+152–155, management pair 0/1 and NWA pair 0/0 matched the standalone
+observation. Here ready means only that a scan validated the table.
+After unload, the sysctls and module were absent and the PF unbound.
+Both ring registers were still zero. PCI command stayed 0x0002, the link
+16 GT/s x8, MSI-X disabled (80 entries), host VFs 0 of 128 and AER
+0 fatal, 0 non-fatal and 1 corrected. No NPU register was written.
+No DMA, network interface or packet exchange was tested.
 
 ## What is known without the hardware
 
