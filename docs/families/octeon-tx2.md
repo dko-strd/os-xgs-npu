@@ -313,6 +313,8 @@ From the repository root on the development machine:
     python3 tools/tx2_probe.py --replay-opnsense
     cc -std=c11 -O2 -Wall -Wextra -Werror tools/test-tx2-map.c -o /tmp/test-tx2-map
     /tmp/test-tx2-map
+    cc -std=c11 -O2 -Wall -Wextra -Werror tools/test-tx2-sdp.c -o /tmp/test-tx2-sdp
+    /tmp/test-tx2-sdp
 
 The C test checks 1,789 synthetic tables. A separate local run also checked the
 23 reconstructed words from the recorded fields against the same compiled validator.
@@ -409,8 +411,122 @@ of uart0 and uart2. Do not infer a kernel crash from lost serial output.
 The USB serial adapter subsequently re-enumerated. A new serial session
 remained silent. The development computer later reported a 1 Gbit/s link,
 but an isolated DHCP request and a check of the default LAN address did not
-establish access. Re-establish access, discard the unverified transfer and
-retest the revised module before relying on it. No reboot or persistence test was performed.
+establish access. That session ended before a reboot or persistence test.
+
+## XGS 4500r1 RAM boot and repeat snapshot on 2026-12-21
+
+The lab stick loads a custom OPNsense 26.7 serial RAM image with
+`/boot/root.uzip`. The loader identifies it as **XGS 4500 - RAM Boot**.
+The installed system on the internal disks was left untouched.
+
+### Getting a responsive diagnostic shell
+
+The normal start passed the filesystem check and configuration importer
+after long pauses. Even a fresh single-user boot was slow. A FreeBSD
+status sample showed the shell in `biord` with 41.30 seconds of system
+time over 60.47 seconds elapsed. The kernel checksum command also showed
+`biord` and took over a minute to return its digest.
+
+On this image, press Space during the loader countdown and choose
+**3. Escape to loader prompt**. For this boot only, enter
+
+    set debug.uart_force_poll=1
+    show debug.uart_force_poll
+    boot -sv
+
+Check that `show` returns 1. Accept the default `/bin/sh` when asked.
+Check the console and mounts before transferring files.
+
+    mount
+    sysctl debug.uart_force_poll debug.uart_poll_freq
+    vmstat -i
+    uname -mv
+    sha256 -q /boot/kernel/kernel
+
+| Single-user measurement | Default UART handling | Forced polling |
+|---|---:|---:|
+| uart0 interrupts/s | 275,164 | no entry |
+| uart2 interrupts/s | 277,007 | no entry |
+| Total interrupts/s | incomplete output | 113 |
+
+These are boot averages from separate `vmstat -i` runs. The polling boot
+reported 50 Hz on uart0, uart1 and uart2. The first kernel digest was
+visible within 1.3 seconds of submitting the command sequence. A later
+warm read took 0.10 seconds. This strongly implicates the UART interrupt
+load. The electrical or firmware cause remains unknown. In the matched
+FreeBSD tree, `uart_bus_attach()` checks `!uart_force_poll` before IRQ
+allocation and uses a callout when no IRQ resource exists
+(`sys/dev/uart/uart_core.c`, lines 694–720 at 12334a596709).
+Pace serial input and check the echo before submitting commands.
+The host console accepted short bursts of seven characters spaced
+about 52 ms apart. On the idle internal UART at 0x3e8, two separate
+115200-baud prompt checks each returned 17 bytes. Neither contained a
+complete login or shell prompt. The second sample ended in a NUL.
+No credentials or commands were sent to the NPU. The host tty settings
+were restored and the scratch word was unchanged.
+
+At 50 Hz a 20 ms polling interval can span about 230 bytes at 115200
+baud, 8N1. Receive overrun is a hypothesis. A future comparison could
+raise `debug.uart_poll_freq` at the loader while retaining forced polling.
+The measured kernel tick rate was 1000 Hz. Check the actual interval
+in `uart_intr()` at `hz / uart_poll_freq` before choosing a value.
+
+Only `/dev/md0.uzip` (read-only) and devfs were mounted initially.
+With that layout and this image's tmpfs entry in `/etc/fstab`, run
+
+    mount /tmp
+    df -T /tmp
+
+Confirm tmpfs. Use a private directory there for all diagnostic files.
+The direct Intel management link negotiated 1 Gbit/s full duplex. A
+temporary key-only SSH service bound to that link carried a fresh
+archive, with the SSH host key checked over serial and SHA-256 verified
+before extraction. Single-user mode skips normal OPNsense service and
+firewall initialization. Keep this link physically isolated.
+
+### Hardware results
+
+The kernel version and SHA-256 matched the build guest. The standalone
+probe found the unattached b200 PF. All 32 one-second samples returned
+VSEC status zero and scratch `0x02000000abcdabcd`. Both ring registers
+were zero on MAC 2. The revised module (`a0557d1f…` above) loaded and
+unloaded successfully. Its BAR4 v0.2 snapshot reproduced the four
+facilities, empty fifth entry, PEM 2 and GICD offset above. Management
+was host 0, target 1. NWA cookie and body offset were both zero.
+Before and after, PCI command was 0x0002, the link was 16 GT/s x8,
+zero VFs were enabled and AER showed 0 fatal, 0 non-fatal and 1 corrected.
+The PF remained unattached and the module was absent after inspection.
+No ring ownership change, packet-counter access, DMA or doorbell was
+attempted. A host reboot alone does not establish an NPU power cycle.
+
+### Offline SDP trace check
+
+[tx2_sdp.h](../../contrib/octep_tx2/tx2_sdp.h) consumes ordered events
+without hardware access. Only the initial offer comes from the earlier
+NPU log. The request and acknowledgement in
+[test-tx2-sdp.c](../../tools/test-tx2-sdp.c) are synthetic, based on the
+SFOS counts and the BSP sources above.
+
+* In the BSP host `octeon_wait_fw_info()`, the CONFIG_PPORT assignment
+  `rinfo.s.pf_srn + rinfo.s.rppf` precedes replacement of the offer
+  (`cn93xx_pf_device.c`, lines 1262–1296). For 16/1/16, the inferred PF
+  range is 0–15 and additional VFs start at 64 and end at 79.
+  Marvell's FreeBSD `octep_regs_cn9k_pf.h` at feff516a defines
+  `CN93_RING_OFFSET` as `(0x1ULL << 17)` (line 58). Slot 64 starts
+  exactly at the end of the 8 MiB host PF BAR0. Never use global VF
+  ring numbers as local PF register indices.
+* In the BSP target `sdp_host_handshake_fn()`, `host_rinfo.s.dir = FW_TO_HOST`
+  precedes both sysfs creation and `sdp_sriov_configure(sdp, neg_vf + 1)`
+  (`sdp.c`, lines 1064–1080). A repeated offer has the same direction.
+  Require the pending request payload to match and reject reserved bits.
+  Even a matching echo cannot establish freshness across resets or prove
+  that target configuration succeeded.
+
+The 20 Python tests, 1,789 map cases and the new trace tests passed on
+the development computer and in the FreeBSD shell with clang 19.1.7.
+The trace tests cover reordered events, stale offers, duplicate ACKs,
+zero, all ones and every one-bit mutation of each of the three words.
+The snapshot module does not include this offline validator.
 
 ## What is known without the hardware
 
