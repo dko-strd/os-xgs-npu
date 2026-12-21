@@ -5,7 +5,7 @@
     driver     octep_tx2_pf (lab only), no network interfaces yet
     platforms  xgs1ul, xgs1ul_4x80, xgs2u, xgs2ub
     hardware   XGS 4500r1 under SFOS and OPNsense 26.7
-    state      FreeBSD PF attach, guarded BAR4 scan and detach tested on XGS 4500r1
+    state      SDP acknowledged, 12 external NetAgent ports queried, no traffic yet
 
 ## XGS 4500r1 under SFOS
 
@@ -502,10 +502,10 @@ attempted. A host reboot alone does not establish an NPU power cycle.
 ### Offline SDP trace check
 
 [tx2_sdp.h](../../contrib/octep_tx2/tx2_sdp.h) consumes ordered events
-without hardware access. Only the initial offer comes from the earlier
-NPU log. The request and acknowledgement in
-[test-tx2-sdp.c](../../tools/test-tx2-sdp.c) are synthetic, based on the
-SFOS counts and the BSP sources above.
+without hardware access. The initial offer came from the earlier NPU log.
+The request and acknowledgement in [test-tx2-sdp.c](../../tools/test-tx2-sdp.c)
+were first modelled from the SFOS counts and BSP sources. The native
+exchange below subsequently confirmed all three words.
 
 * In the BSP host `octeon_wait_fw_info()`, the CONFIG_PPORT assignment
   `rinfo.s.pf_srn + rinfo.s.rppf` precedes replacement of the offer
@@ -623,6 +623,127 @@ Both ring registers were still zero. PCI command stayed 0x0002, the link
 16 GT/s x8, MSI-X disabled (80 entries), host VFs 0 of 128 and AER
 0 fatal, 0 non-fatal and 1 corrected. No NPU register was written.
 No DMA, network interface or packet exchange was tested.
+
+## Native SDP and NetAgent exchanges on 2026-12-21
+
+On the isolated 4500r1, FreeBSD claimed ring zero and observed the
+entire **0xc10006 → 0x404005 → 0x404006** exchange. The target's own
+VF count changed from 0 to 17. Its two ring attributes read 16 and 1.
+Host SR-IOV and bus mastering remained disabled. See the [lab record](../octeontx/tx2-lab.md)
+for the kernel, IOMMU checks, build instructions, limits and stop conditions.
+The NWA cookie was still zero at the first check after the reply. A later
+check returned `0xcafebabe` and body offset `0x34`. NetAgent was running
+even before SDP. Its process alone cannot identify a usable mailbox.
+
+The SDK's `sources-atf-v2.2-SDK10.22.03.tar.bz2` has local SHA-256
+`93dd886ec3d7c598fdf79d533f3edcda8207a22b2787f58abc1560b2d81313d0`.
+Its BSD-3-Clause `include/plat/marvell/octeontx/csr/cavm-csrs-dpi.h`
+describes CN96XX RPPF at bits 21–16 (14503–14543). It bounds the
+host's indexed ring accesses (16904–16932). The temporary claim exposes
+one ring. The 36-bit packet counter also has counter-clearing semantics.
+No clear, release, PF expansion or per-ring assignment took place in this
+experiment. The idle tests use bits 28 and 40, respectively, in the input
+and output control words (16232–16258 and 17529–17553).
+
+### What the agent returned
+
+The [NWA module](../../contrib/octep_tx2/octep_tx2_nwa.c) sent
+SWITCH_INIT exactly once over the BAR4 NWA facility. The measured
+command capacity, event offset and event length were 0x7fcc, 0x8000
+and 0x8000. TURN, STATUS and reply length were all zero beforehand.
+Four 32-bit writes sufficed. They set length 4 at +0x1c, command 1 at
++0x34 and TURN 1 at +0x18. After STATUS became 1, the host read 2,020
+bytes from +0x38 and acknowledged by setting TURN to 2. STATUS returned
+to zero. No doorbell, polling-mode change or interrupt was required.
+The CN83XX discovery's 32-byte request would move the reply start to
++0x54. A 32-byte request applies to TX2 attribute GETs.
+
+The original decoder returned EPROTO after receipt and release. A
+protected read of the retained reply, with the original command still
+in place, found marker 0x14, status zero, 18 entries, one mux and a
+**zero version word** at reply offset 2016. The original handler did
+not report that word before acknowledgement. These observations refer
+to the retained bytes. The SDK host warns when the version check fails
+and continues. The [FreeBSD decoder](../../contrib/octep_tx2/tx2_nwa.h)
+restricts the zero-trailer exception to this exact inventory profile.
+It still rejects unknown nonzero versions. All 18 maximum MTU fields
+were 9182. This is a reported limit, with no jumbo frame test.
+
+| Record numbers, zero-based | Tags in reply order | Flags | Role |
+|---|---|---|---|
+| 0–2 | 0x0006, 0x0000, 0x0001 | 0 | internal |
+| 3–6 | 0x0002, 0x0003, 0x0004, 0x0005 | 1 | external |
+| 7 | 0x8c46 | 0 | internal |
+| 8–15 | 0x8446, 0x8546, 0x8646, 0x8746, 0x8846, 0x8946, 0x8a46, 0x8b46 | 1 | external |
+| 16–17 | 0x8c20, 0x8c01 | 0 | internal |
+
+The [attribute module](../../contrib/octep_tx2/octep_tx2_attrs.c)
+validated the existing inventory before replacing the request area.
+The original discovery handler still reported its cached rejection.
+No second SWITCH_INIT was sent. Each GET used eight LE32 words, namely
+4, attribute number, zero-extended tag and five zero words. The reply
+began at +0x54. All **48** requests completed with marker 0x14 and
+status zero. All 48 receipts were followed by release. The last sizes
+per attribute were 16, 12, 12 and 20 bytes, respectively, for MAC (3),
+TYPE (10), STATE (0) and KSETTINGS (0x55). Twelve distinct nonzero
+unicast addresses passed the check. The module omits their values from
+its reports.
+
+| Tags | Type | State | Autonegotiation | Speed field | Duplex field |
+|---|---|---|---|---|---|
+| 0x8446 through 0x8b46 in steps of 0x100 | 0 | 0 | 1 | 0 | 0 |
+| 2, 3, 4, 5 | 3 | 0 | 0 | 10000 | 1 |
+
+Every front jack was empty. These values distinguish eight twisted-pair
+ports from four optical ports. A configured 10000 does not demonstrate
+carrier. The eight copper settings do not distinguish 1G and 2.5G limits.
+All twelve tags match the set inferred from the SFOS port names. The
+[port checks](../../contrib/octep_tx2/tx2_ports.h) still require isolated
+ingress measurements before assigning a physical jack to a packet.
+No host data queues, physical link transitions, Ethernet packets,
+interface isolation or firewall behaviour were tested in this run.
+
+### Source cross-checks and replay
+
+* In the BSP's `netagent.tar.bz2` (SHA-256
+  `0757ccab1e35f941fd1f09666fac7f57d532a763a545ecafd5b161298ded759f`),
+  see `module-host/mv_nwa_host.h` (6–16, 113–159, 249–259, 306–396)
+  and `mv_nwa_host.c` (133–180, 297–341, 537–559, 873–892, 1404–1420).
+  The flag test for an external port is `(flags & 3) == 1`. Bit 1
+  selects a LAG even if bit 0 is also set.
+* The matching host archive's `pports/drv/mv_nwa_host.ko` has SHA-256
+  `f52f95003cbcbbdb09137ae24adfb7ffb6d2d8132f16f2432187b36aab8f232a`.
+  See .text 0x447–0x538, 0x10af–0x1102 and 0x23db–0x245b for
+  polling, GET and SWITCH_INIT. The target `usfp` mailbox library
+  at 0x981f0c–0x981f78 sets the geometry. Its polling reply path
+  at 0x982430–0x9824c8 waits for a receipt. A lost receipt may wedge
+  that channel. Never acknowledge a reply of unknown ownership.
+* The host's `mv_pport.ko` (SHA-256
+  `fff6e5e12be404d6691e91f4d5a2edb9b8ee21f47ba711addb3eca10cbfb65d4`)
+  forms port names in .text 0x14f0–0x1546 and 0x158f–0x15ae.
+  Its link event code (0x77b–0x8dc) consumes cached state from
+  `mv_nwa_host.ko` (0x1d1f–0x1e07). This uses a combined query.
+  Treat a single STATE result separately until link transitions are measured.
+
+These tests passed on Linux and on the live amd64 FreeBSD system, with
+no further mailbox transactions. The inventory fixture reconstructs
+only the measured fields. Attribute responses in the tests are synthetic.
+
+    set -eu
+    python3 tools/test-tx2-probe.py
+    python3 tools/tx2_probe.py --replay
+    python3 tools/tx2_probe.py --replay-opnsense
+    out=$(mktemp -d)
+    for name in sdp map frame nwa ports offer reply discover attrs; do
+        cc -std=c11 -O2 -Wall -Wextra -Werror "tools/test-tx2-$name.c" -o "$out/$name"
+        "$out/$name"
+    done
+
+Use `sh contrib/octep_tx2/build.sh nwa` and `sh contrib/octep_tx2/build.sh attrs`
+with the same SYSDIR and kernel checks as the lab PF. These are explicit
+one-shot lab stages. They have no automatic startup hook. Inspect cached
+`dev.octep_tx2.0.inventory` and `dev.octep_tx2.0.attrs` for the separate
+outcomes. Stop on an error, a changed identity or a stuck mailbox.
 
 ## What is known without the hardware
 
