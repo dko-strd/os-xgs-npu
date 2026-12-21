@@ -10,42 +10,7 @@
  * published BAR4 pages with the same guard as the standalone diagnostic.
  * There is no automatic negotiation, reset or DMA setup.
  */
-#include <sys/param.h>
-#include <sys/systm.h>
-#include <sys/kernel.h>
-#include <sys/module.h>
-#include <sys/bus.h>
-#include <sys/rman.h>
-#include <sys/lock.h>
-#include <sys/sx.h>
-#include <sys/sysctl.h>
-#include <machine/bus.h>
-#include <machine/resource.h>
-#include <dev/pci/pcireg.h>
-#include <dev/pci/pcivar.h>
-
-#include "tx2_pci.h"
-
-struct tx2_state {
-	uint64_t scratch;
-	uint64_t rinfo;
-	uint64_t ring_ctl;
-	struct tx2_firmware fw;
-	int ready;
-};
-
-struct tx2_softc {
-	device_t dev;
-	struct resource *bar0;
-	struct resource *bar4;
-	struct resource_map window[3];
-	struct tx2_page page[4];
-	struct sysctl_ctx_list ctx;
-	struct sx lock;
-	struct tx2_state state;
-	int iov;
-	int stopping;
-};
+#include "tx2_pf.h"
 
 static int
 tx2_probe(device_t dev)
@@ -60,20 +25,6 @@ tx2_probe(device_t dev)
 		return (ENXIO);
 	device_set_desc(dev, "Marvell OCTEON TX2 PF (Sophos XGS 4500r1)");
 	return (BUS_PROBE_DEFAULT);
-}
-
-/* This driver stage needs neither PCI bus mastering nor SR-IOV. */
-static bool
-tx2_idle(struct tx2_softc *sc)
-{
-	device_t dev = sc->dev;
-
-	return (pci_read_config(dev, PCIR_VENDOR, 4) == ((uint32_t)TX2_PF << 16 | TX2_VENDOR) &&
-	    pci_read_config(dev, PCIR_COMMAND, 2) == PCIM_CMD_MEMEN &&
-	    pci_get_powerstate(dev) == PCI_POWERSTATE_D0 &&
-	    (pci_read_config(dev, sc->iov + PCIR_SRIOV_CTL, 2) &
-	    (PCIM_SRIOV_VF_EN | PCIM_SRIOV_VF_MSE)) == 0 &&
-	    pci_read_config(dev, sc->iov + PCIR_SRIOV_NUM_VFS, 2) == 0);
 }
 
 /* On any failure invalidate the previous snapshot, including its ready flag. */
@@ -112,6 +63,135 @@ tx2_refresh(struct tx2_softc *sc, bool facilities)
 	return (0);
 }
 
+#ifdef TX2_OFFER_TEST
+/* Only in the opt-in lab build. Require one PF and no other Marvell VF. */
+static int
+tx2_lab_prepare(struct tx2_softc *sc)
+{
+	struct tx2_lab *lab = &sc->lab;
+	device_t dev = sc->dev, other = NULL;
+
+	while ((other = pci_find_base_class_from(PCIC_NETWORK, other)) != NULL) {
+		if (other != dev && pci_get_vendor(other) == TX2_VENDOR &&
+		    (pci_get_device(other) == TX2_PF || pci_get_device(other) == 0xb203))
+			return (EBUSY);
+	}
+	if (pci_find_cap(dev, PCIY_EXPRESS, &lab->pcie) ||
+	    pci_find_cap(dev, PCIY_MSIX, &lab->msix) ||
+	    pci_find_cap(dev, PCIY_MSI, NULL) != ENOENT ||
+	    pci_find_extcap(dev, PCIZ_AER, &lab->aer) ||
+	    pci_find_extcap(dev, PCIZ_SEC_PCIE, &lab->sec) ||
+	    pci_find_extcap(dev, PCIZ_PASID, &lab->pasid) ||
+	    pci_find_extcap(dev, PCIZ_ATS, NULL) != ENOENT ||
+	    pci_find_extcap(dev, PCIZ_PAGE_REQ, NULL) != ENOENT)
+		return (ENXIO);
+	for (unsigned i = 0; i < nitems(lab->bar); i++) {
+		struct pci_map *bar = pci_find_bar(dev, PCIR_BAR(i * 2));
+
+		if (bar == NULL)
+			return (ENXIO);
+		lab->bar[i] = bar->pm_value;
+	}
+	if (!tx2_lab_pci(sc) || !tx2_ring_state(sc, 0))
+		return (EBUSY);
+	return (tx2_dma_prepare(dev, &lab->tag));
+}
+
+static int
+tx2_lab_check(void *arg, uint64_t expected)
+{
+	struct tx2_softc *sc = arg;
+	struct tx2_firmware *fw = &sc->state.fw;
+	int error;
+
+	sx_assert(&sc->lock, SA_XLOCKED);
+	if (sc->stopping || !tx2_lab_pci(sc) || !tx2_ring_state(sc, expected))
+		return (EBUSY);
+	if (expected == 0) {
+		error = tx2_refresh(sc, true);
+		if (error != 0)
+			return (error);
+		if (fw->map[3] != 152 || fw->host != 0 || fw->target != 1 ||
+		    fw->cookie != 0 || fw->body != 0)
+			return (EPROTO);
+	}
+	if (tx2_dma_check(sc->dev, sc->lab.tag) != 0 || !tx2_lab_pci(sc) ||
+	    !tx2_ring_state(sc, expected))
+		return (EIO);
+	return (0);
+}
+
+/* The only NPU write. No caller-supplied address or value. */
+static int
+tx2_claim_ring0(void *arg)
+{
+	struct tx2_softc *sc = arg;
+	register_t flags;
+	uint64_t word;
+
+	flags = intr_disable();
+	if (!tx2_ring_state(sc, 0)) {
+		intr_restore(flags);
+		return (EBUSY);
+	}
+	bus_write_8(sc->bar0, TX2_PF_RING_CTL(2), TX2_CLAIM_CTL);
+	bus_barrier(sc->bar0, TX2_PF_RING_CTL(2), 8, BUS_SPACE_BARRIER_WRITE | BUS_SPACE_BARRIER_READ);
+	word = bus_read_8(sc->bar0, TX2_PF_RING_CTL(2));
+	intr_restore(flags);
+	sc->state.ring_ctl = word;
+	return (word == TX2_CLAIM_CTL ? 0 : EIO);
+}
+
+static int
+tx2_sysctl_claim(SYSCTL_HANDLER_ARGS)
+{
+	static const struct tx2_offer_ops ops = {
+		.check = tx2_lab_check, .claim = tx2_claim_ring0, .read = tx2_read_ring0
+	};
+	struct tx2_softc *sc = arg1;
+	int error, value = 0;
+
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value != 1)
+		return (EINVAL);
+	sx_xlock(&sc->lock);
+	if (sc->stopping || sc->lab.offer.attempted || !sc->lab.checked)
+		error = EBUSY;
+	else {
+		sc->lab.checked = 0;
+		error = tx2_offer_once(&sc->lab.offer, &ops, sc);
+		if (error != 0)
+			sc->state.ready = 0;
+	}
+	sx_xunlock(&sc->lock);
+	return (error);
+}
+
+static int
+tx2_sysctl_offer(SYSCTL_HANDLER_ARGS)
+{
+	struct tx2_softc *sc = arg1;
+	struct tx2_offer *o = &sc->lab.offer;
+	char buf[192];
+
+	sx_slock(&sc->lock);
+	snprintf(buf, sizeof(buf),
+	    "preflight=%d attempted=%d readback=%d idle=%d sampled=%d word=%#jx accepted=%d",
+	    sc->lab.checked, o->attempted, o->readback, o->idle, o->sampled,
+	    (uintmax_t)o->word, o->accepted);
+	sx_sunlock(&sc->lock);
+	return (sysctl_handle_string(oidp, buf, sizeof(buf), req));
+}
+
+static int
+tx2_no_suspend(device_t dev __unused)
+{
+	return (EBUSY);
+}
+#endif
+
 static int
 tx2_sysctl_rescan(SYSCTL_HANDLER_ARGS)
 {
@@ -124,7 +204,18 @@ tx2_sysctl_rescan(SYSCTL_HANDLER_ARGS)
 	if (value != 1)
 		return (EINVAL);
 	sx_xlock(&sc->lock);
+#ifdef TX2_OFFER_TEST
+	if (sc->lab.offer.attempted)
+		error = EBUSY;
+	else {
+		error = tx2_lab_check(sc, 0);
+		sc->lab.checked = (error == 0);
+		if (error != 0)
+			sc->state.ready = 0;
+	}
+#else
 	error = tx2_refresh(sc, true);
+#endif
 	sx_xunlock(&sc->lock);
 	return (error);
 }
@@ -158,6 +249,15 @@ tx2_add_sysctls(struct tx2_softc *sc)
 {
 	struct sysctl_oid_list *top = SYSCTL_CHILDREN(device_get_sysctl_tree(sc->dev));
 
+#ifdef TX2_OFFER_TEST
+	if (SYSCTL_ADD_PROC(&sc->ctx, top, OID_AUTO, "offer",
+	    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE, sc, 0, tx2_sysctl_offer,
+	    "A", "Last SDP observation, no access on read") == NULL ||
+	    SYSCTL_ADD_PROC(&sc->ctx, top, OID_AUTO, "claim",
+	    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_SECURE | CTLFLAG_MPSAFE, sc, 0, tx2_sysctl_claim,
+	    "I", "Write 1 once to claim access to ring zero and sample the offer") == NULL)
+		return (ENOMEM);
+#endif
 	if (SYSCTL_ADD_PROC(&sc->ctx, top, OID_AUTO, "ready",
 	    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, sc, 1, tx2_sysctl_status,
 	    "I", "Last scan found a valid facility table") == NULL ||
@@ -226,6 +326,12 @@ tx2_detach(device_t dev)
 	struct tx2_softc *sc = device_get_softc(dev);
 
 	sx_xlock(&sc->lock);
+#ifdef TX2_OFFER_TEST
+	if (sc->lab.offer.attempted) {
+		sx_xunlock(&sc->lock);
+		return (EBUSY);
+	}
+#endif
 	sc->stopping = 1;
 	sx_xunlock(&sc->lock);
 	/* As in octep_detach(), drain handlers before tearing down mappings. */
@@ -263,6 +369,12 @@ tx2_attach(device_t dev)
 	sx_xunlock(&sc->lock);
 	if (error != 0 && error != EAGAIN)
 		goto fail;
+#ifdef TX2_OFFER_TEST
+	error = tx2_lab_prepare(sc);
+	if (error != 0)
+		goto fail;
+	device_printf(dev, "SDP lab build, empty AMD translation domain, no ring claimed\n");
+#endif
 	error = tx2_add_sysctls(sc);
 	if (error != 0)
 		goto fail;
@@ -279,6 +391,9 @@ static device_method_t tx2_methods[] = {
 	DEVMETHOD(device_probe, tx2_probe),
 	DEVMETHOD(device_attach, tx2_attach),
 	DEVMETHOD(device_detach, tx2_detach),
+#ifdef TX2_OFFER_TEST
+	DEVMETHOD(device_suspend, tx2_no_suspend),
+#endif
 	DEVMETHOD_END
 };
 

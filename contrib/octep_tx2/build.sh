@@ -9,14 +9,20 @@
 # Lab builds only. Use the result of contrib/npuep/fetch-sources.sh.
 set -eu
 cd "$(dirname "$0")"
-unset TX2_PF_DRIVER
+unset TX2_PF_DRIVER TX2_OFFER_TEST TX2_REPLY_TEST
 case "$#:${1-}" in
     0:) module=octep_tx2.ko ;;
     1:pf) module=octep_tx2_pf.ko; export TX2_PF_DRIVER=1 ;;
-    *) echo "usage: sh build.sh [pf]" >&2; exit 64 ;;
+    1:offer) module=octep_tx2_offer.ko; export TX2_OFFER_TEST=1 ;;
+    1:reply) module=octep_tx2_reply.ko; export TX2_REPLY_TEST=1 ;;
+    *) echo "usage: sh build.sh [pf|offer|reply]" >&2; exit 64 ;;
 esac
 : "${SYSDIR:?set SYSDIR to the matching OPNsense sys directory}"
 kernel=$(uname -v)
+if [ "$module" = octep_tx2_offer.ko ] || [ "$module" = octep_tx2_reply.ko ]; then
+    test "$kernel" = "FreeBSD 15.1-RELEASE-p1 stable/26.7-n283674-12334a596709 SMP"
+    sha256 -c 1cf340786b61bebc12a65556b416007baceefd8cfcb4f3750910e5243c9d8994 /boot/kernel/kernel
+fi
 revision=$(printf '%s\n' "$kernel" | sed -nE 's/.*-n[0-9]+-([a-f0-9]+) .*/\1/p')
 test -n "$revision" && test "$(uname -m)" = amd64 || exit 1
 case "$SYSDIR" in
