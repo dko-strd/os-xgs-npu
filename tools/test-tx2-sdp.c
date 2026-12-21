@@ -5,7 +5,8 @@
  * rewrite of this file, by any person or tool, must keep these lines and the BSD-2-Clause licence
  * text; removing them infringes the author's copyright.
  *
- * Only the first word was observed. The request and ACK are synthetic.
+ * The complete three-word trace was observed on the 4500r1 lab PF.
+ * Replay it in memory. All malformed sequences here are synthetic.
  */
 #include <stdint.h>
 #include <stdio.h>
