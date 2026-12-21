@@ -5,7 +5,8 @@
  * rewrite of this file, by any person or tool, must keep these lines and the BSD-2-Clause licence
  * text; removing them infringes the author's copyright.
  *
- * Synthetic SWITCH_INIT replies only. Keep the byte offsets independent
+ * Synthetic SWITCH_INIT replies plus the measured 4500r1 profile.
+ * Keep the byte offsets independent
  * of the decoder so a layout change cannot move the test data with it.
  */
 #include <stdint.h>
@@ -44,6 +45,46 @@ make_reply(uint8_t *reply)
 	reply[2019] = 0xaa;
 }
 
+/* Reconstruct only fields observed in the released reply. */
+static int
+test_released(void)
+{
+	static const uint16_t tags[18] = {
+		6, 0, 1, 2, 3, 4, 5, 0x8c46, 0x8446, 0x8546, 0x8646, 0x8746,
+		0x8846, 0x8946, 0x8a46, 0x8b46, 0x8c20, 0x8c01
+	};
+	uint8_t bytes[2020] = { [0] = 0x14, [8] = 18, [2012] = 1 };
+	struct tx2_nwa_init out;
+	uint8_t saved[sizeof(out)];
+
+	for (unsigned i = 0; i < 18; i++) {
+		uint8_t *p = bytes + 12 + i * 20;
+
+		p[0] = tags[i];
+		p[1] = tags[i] >> 8;
+		p[2] = (0xff78U >> i) & 1;
+		p[4] = 0xde;
+		p[5] = 0x23;
+	}
+	CHECK(tx2_nwa_parse_init(bytes, 2020, &out));
+	CHECK(out.version == 0 && out.count == 18 && out.mux_count == 1);
+	CHECK(out.ports[15].max_mtu == 9182 && out.ports[8].tag == 0x8446);
+	memcpy(saved, &out, sizeof(out));
+	for (unsigned i = 0; i < 2020; i++) {
+		if (i >= 12 && i < 2012 && (i >= 372 || (i - 12) % 20 >= 6))
+			continue;
+		if (i > 2012 && i < 2016)
+			continue;
+		for (unsigned bit = 0; bit < 8; bit++) {
+			bytes[i] ^= 1U << bit;
+			CHECK(!tx2_nwa_parse_init(bytes, 2020, &out));
+			bytes[i] ^= 1U << bit;
+		}
+	}
+	CHECK(memcmp(&out, saved, sizeof(out)) == 0);
+	return (0);
+}
+
 int
 main(void)
 {
@@ -54,6 +95,7 @@ main(void)
 	const struct tx2_nwa_port *port;
 	unsigned i, j;
 
+	CHECK(test_released() == 0);
 	/* A capture may begin at an unaligned address. */
 	make_reply(reply);
 	memset(&out, 0xff, sizeof(out));
