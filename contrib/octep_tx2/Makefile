@@ -6,7 +6,11 @@
 # text; removing them infringes the author's copyright.
 
 CFLAGS+=	-g -gdwarf-4
-.if defined(TX2_PROGRAM_TEST)
+.if defined(TX2_TRIAL_TEST)
+KMOD=	octep_tx2_trial
+CFLAGS+=	-DTX2_OFFER_TEST -DTX2_COMPANION -DTX2_DATA -DTX2_BUFFERS
+SRCS=	octep_tx2_trial.c tx2_iommu.c tx2_backend.c tx2_ifnet.c
+.elif defined(TX2_PROGRAM_TEST)
 KMOD=	octep_tx2_program
 CFLAGS+=	-DTX2_OFFER_TEST -DTX2_COMPANION -DTX2_DATA -DTX2_BUFFERS
 SRCS=	octep_tx2_program.c tx2_iommu.c
