@@ -62,6 +62,7 @@ tx2_buffer_size(unsigned slot)
 
 int tx2_arena_prepare(device_t, bus_dma_tag_t, struct tx2_arena *, unsigned, unsigned);
 int tx2_arena_check(device_t, bus_dma_tag_t, struct tx2_arena *, unsigned);
+int tx2_arena_owned(device_t, bus_dma_tag_t, const struct tx2_arena *);
 int tx2_arena_empty(device_t, bus_dma_tag_t, unsigned);
 void tx2_arena_free(struct tx2_arena *);
 

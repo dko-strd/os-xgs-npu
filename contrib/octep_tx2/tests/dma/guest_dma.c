@@ -94,24 +94,27 @@ check_arena(device_t dev, bus_dma_tag_t tag)
 	if (error != 0)
 		return (error);
 	if (!arena.prepared || arena.count != 1 || arena.pages != 1 || !rpc->writable ||
-	    rpc->size != PAGE_SIZE || !still_idle(dev))
+	    rpc->size != PAGE_SIZE || !still_idle(dev) || tx2_arena_owned(dev, tag, &arena) != EINVAL)
 		return (EINVAL);
 	original = rpc->iova;
 	error = tx2_arena_prepare(dev, tag, &arena, TX2_BUFFER_MAX, 0);
 	if (error != 0)
 		return (error);
 	if (!still_idle(dev) || rpc->iova != original || check_lists() != 0 ||
+	    tx2_arena_owned(dev, tag, &arena) != 0 ||
 	    tx2_arena_prepare(dev, tag, &arena, 1, 0) != EALREADY || tx->writable)
 		return (EINVAL);
 
 	/* Corrupt only the private expectations. Never edit a PTE or map. */
 	tx->writable = true;
-	error = tx2_arena_check(dev, tag, &arena, 0);
+	error = tx2_arena_owned(dev, tag, &arena) == EIO ?
+	    tx2_arena_check(dev, tag, &arena, 0) : EINVAL;
 	tx->writable = false;
 	if (error != ENXIO)
 		return (EINVAL);
 	rpc->iova += PAGE_SIZE;
-	error = tx2_arena_check(dev, tag, &arena, 0);
+	error = tx2_arena_owned(dev, tag, &arena) == EIO ?
+	    tx2_arena_check(dev, tag, &arena, 0) : EINVAL;
 	rpc->iova = original;
 	if (error != ENXIO)
 		return (EINVAL);

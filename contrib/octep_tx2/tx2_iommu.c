@@ -273,6 +273,32 @@ tx2_arena_empty(device_t dev, bus_dma_tag_t tag, unsigned prior)
 	return (tx2_space(&ad->iodom, 0) && tx2_empty_root(ad) ? 0 : EBUSY);
 }
 
+/*
+ * Active guard between complete translation-tree walks. The same PF
+ * lock excludes any changes to the verified and permanently pinned maps.
+ * Check DTE, requester, map history, domain ownership and each segment.
+ * Do not touch the live packet memory or change the page tables.
+ */
+int
+tx2_arena_owned(device_t dev, bus_dma_tag_t tag, const struct tx2_arena *a)
+{
+	struct amdiommu_domain *ad;
+	struct bus_dma_tag_iommu *root = (struct bus_dma_tag_iommu *)tag;
+	int error;
+
+	if (a == NULL || !a->prepared || a->count != TX2_BUFFER_MAX || !a->pages || !a->tables)
+		return (EINVAL);
+	error = tx2_domain(dev, tag, a->count, 0, &ad);
+	if (error != 0)
+		return (error);
+	if (!tx2_space(&ad->iodom, a->count))
+		return (EBUSY);
+	for (unsigned i = 0; i < a->count; i++)
+		if (!tx2_map_valid(root->ctx, &a->region[i], i))
+			return (EIO);
+	return (0);
+}
+
 /* Call only while all maps are stable and quiescent, under one owner. */
 int
 tx2_arena_check(device_t dev, bus_dma_tag_t tag, struct tx2_arena *a, unsigned prior)
