@@ -52,40 +52,6 @@ tx2_stream_sample(struct tx2_softc *sc)
 	return (0);
 }
 
-/*
- * Only consume counted slots, never an address from an RX header.
- * Each slot is unique for the entire credit grant. This amd64 lab uses
- * coherent, pinned busdma memory. Compare two private copies including
- * the complete last cache line of the legal payload.
- */
-static int
-tx2_stream_copy(struct tx2_softc *sc, unsigned q, unsigned slot)
-{
-	struct tx2_datapath *dp = sc->lab.dp;
-	const struct tx2_buffer *b;
-	const uint8_t *src;
-	size_t offset;
-
-	if (q >= TX2_RINGS_COUNT || slot >= TX2_OQ_DESCS || !dp->rx_handed ||
-	    slot >= dp->duplex.received[q] || slot != dp->duplex.consumed[q])
-		return (EINVAL);
-	b = &sc->lab.arena->region[TX2_BUF_RX(q)];
-	offset = slot * TX2_OQ_STRIDE_MIN;
-	if (offset + sizeof(dp->slot) > b->size)
-		return (EOVERFLOW);
-	src = (const uint8_t *)b->memory + offset;
-	bus_dmamap_sync(b->tag, b->map, BUS_DMASYNC_POSTREAD);
-	memcpy(dp->slot, src, sizeof(dp->slot));
-	atomic_thread_fence_seq_cst();
-	memcpy(dp->other, src, sizeof(dp->other));
-	bus_dmamap_sync(b->tag, b->map, BUS_DMASYNC_PREREAD);
-	if (!be64dec(dp->slot) || memcmp(dp->slot, dp->other, sizeof(dp->slot)) != 0)
-		return (EAGAIN);
-	dp->q = q;
-	dp->observed++;
-	return (0);
-}
-
 static int
 tx2_stream_ingress(struct tx2_softc *sc)
 {

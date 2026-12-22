@@ -20,7 +20,7 @@
  * No retry if the normal IQ stop already reached the write primitive.
  */
 static int
-tx2_stop_pair(struct tx2_softc *sc, unsigned q, bool input)
+tx2_disable_owned(struct tx2_softc *sc, unsigned q, bool input)
 {
 	struct tx2_datapath *dp = sc->lab.dp;
 	unsigned reg = tx2_rings_offset(q, input ? TX2_IN_ENABLE0 : TX2_OUT_ENABLE0);
@@ -33,7 +33,7 @@ tx2_stop_pair(struct tx2_softc *sc, unsigned q, bool input)
 		return (EIO);
 	if (!enabled)
 		return (0);
-	if (input ? dp->iq_stores < 2 || dp->iq_stores >= 4 : q >= dp->oq_enables)
+	if (input ? dp->iq_stores < 2 : q >= dp->oq_enables)
 		return (EIO);
 	flags = intr_disable();
 	valid = tx2_engine_pair(sc, q, input, true);
@@ -105,7 +105,7 @@ tx2_stop_verify(struct tx2_softc *sc)
 	return (0);
 }
 
-static int
+static inline int
 tx2_engine_stop(struct tx2_softc *sc)
 {
 	struct tx2_datapath *dp = sc->lab.dp;
@@ -115,10 +115,10 @@ tx2_engine_stop(struct tx2_softc *sc)
 
 	if (!r->master_attempted)
 		return (r->master_off && tx2_idle(sc) ? 0 : EIO);
-	if (dp->iq_stores >= 2 && dp->iq_stores < 4 && tx2_stop_pair(sc, 0, true))
+	if (dp->iq_stores >= 2 && dp->iq_stores < 4 && tx2_disable_owned(sc, 0, true))
 		error = EIO;
 	for (unsigned q = 0; q < dp->oq_enables; q++)
-		if (tx2_stop_pair(sc, q, false))
+		if (tx2_disable_owned(sc, q, false))
 			error = EIO;
 	if (tx2_stop_wait(sc))
 		error = EBUSY;
