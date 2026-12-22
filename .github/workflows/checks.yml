@@ -543,6 +543,9 @@ jobs:
       - name: The XGS 4500's portable queue and firmware protocol tests
         run: python3 tools/test-tx2-c.py
 
+      - name: The offline TX2 lab build checks
+        run: python3 tools/test-tx2-build.py
+
       # reload.sh's and recover.sh's endpoint the same way: by its id in either form pciconf prints, not
       # the first Marvell device listed. tools/test-endpoint-select.py.
       - name: The endpoint reload and recovery take
