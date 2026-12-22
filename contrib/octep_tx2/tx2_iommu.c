@@ -5,11 +5,12 @@
  * rewrite of this file, by any person or tool, must keep these lines and the BSD-2-Clause licence
  * text; removing them infringes the author's copyright.
  *
- * Verify an unused AMD translation domain for the TX2 lab PF. This
+ * Verify an AMD translation domain for the TX2 lab PF. This
  * checks FreeBSD's software state and page tables. It cannot prove
  * hardware behaviour or protect against an independent target reset.
  * Only bus_get_dma_tag() sets up translation, through the PCI bus.
- * No driver access to IOMMU registers, no DMA map or transfer.
+ * The original check still requires an unused domain. Only the buffer
+ * build also verifies busdma mappings. No driver writes to IOMMU tables.
  *
  * Kernel internals are specific to OPNsense src 12334a596709. See
  * pci_get_dma_tag(), amdiommu_domain_alloc() and dte_entry_init_one().
@@ -54,9 +55,9 @@ tx2_dma_stop(device_t dev, const char *why)
 	return (ENXIO);
 }
 
-/* Only the two placeholders and the unmapped local APIC reservation. */
+/* Two placeholders, an unmapped APIC reservation and exactly n maps. */
 static bool
-tx2_empty_space(struct iommu_domain *dom)
+tx2_space(struct iommu_domain *dom, unsigned n)
 {
 	const unsigned placeholder = IOMMU_MAP_ENTRY_PLACE | IOMMU_MAP_ENTRY_UNMAPPED;
 	const struct iommu_map_entry *first, *last, *msi;
@@ -66,7 +67,7 @@ tx2_empty_space(struct iommu_domain *dom)
 	first = dom->first_place;
 	last = dom->last_place;
 	msi = dom->msi_entry;
-	ok = atomic_load_int(&dom->entries_cnt) == 3 && TAILQ_EMPTY(&dom->unload_entries) &&
+	ok = atomic_load_int(&dom->entries_cnt) == 3 + n && TAILQ_EMPTY(&dom->unload_entries) &&
 	    first != NULL && last != NULL && msi != NULL &&
 	    first->flags == placeholder && first->start == 0 && first->end == 0 &&
 	    last->flags == placeholder && last->start == dom->end && last->end == dom->end &&
@@ -101,8 +102,8 @@ tx2_empty_root(struct amdiommu_domain *ad)
 	return (ok);
 }
 
-int
-tx2_dma_check(device_t dev, bus_dma_tag_t tag)
+static int
+tx2_domain(device_t dev, bus_dma_tag_t tag, unsigned loads, unsigned unloads, struct amdiommu_domain **out)
 {
 	struct bus_dma_tag_iommu *it;
 	struct amdiommu_domain *ad;
@@ -120,8 +121,8 @@ tx2_dma_check(device_t dev, bus_dma_tag_t tag)
 	ctx = it->ctx;
 	rid = pci_get_rid(dev);
 	if (it->owner != dev || ctx == NULL || ctx->tag != it || it->map_count != 0 ||
-	    ctx->rid != rid || atomic_load_long(&ctx->loads) != 0 ||
-	    atomic_load_long(&ctx->unloads) != 0)
+	    ctx->rid != rid || atomic_load_long(&ctx->loads) != loads ||
+	    atomic_load_long(&ctx->unloads) != unloads)
 		return (tx2_dma_stop(dev, "tag owner, requester or transfer history"));
 	dom = ctx->domain;
 	if (dom == NULL || dom->ops != &amdiommu_domain_map_ops)
@@ -148,10 +149,170 @@ tx2_dma_check(device_t dev, bus_dma_tag_t tag)
 	AMDIOMMU_UNLOCK(amd);
 	if (!ok)
 		return (tx2_dma_stop(dev, "domain ownership or translation entry"));
-	if (!tx2_empty_space(dom) || !tx2_empty_root(ad))
+	*out = ad;
+	return (0);
+}
+
+int
+tx2_dma_check(device_t dev, bus_dma_tag_t tag)
+{
+	struct amdiommu_domain *ad;
+	int error;
+
+	error = tx2_domain(dev, tag, 0, 0, &ad);
+	if (error != 0)
+		return (error);
+	if (!tx2_space(&ad->iodom, 0) || !tx2_empty_root(ad))
 		return (tx2_dma_stop(dev, "address space is not empty"));
 	return (0);
 }
+
+#ifdef TX2_BUFFERS
+#include "tx2_buffers.h"
+
+/* A map must account for the entire allocation with exactly one IOVA. */
+static bool
+tx2_map_valid(struct iommu_ctx *ctx, const struct tx2_buffer *b, unsigned slot)
+{
+	struct bus_dma_tag_iommu *it = (struct bus_dma_tag_iommu *)b->tag;
+	struct bus_dmamap_iommu *map = (struct bus_dmamap_iommu *)b->map;
+	const struct iommu_map_entry *e;
+	unsigned flags;
+	bool ok;
+
+	if (it == NULL || it->common.impl != &bus_dma_iommu_impl || it->ctx != ctx ||
+	    it->owner != ctx->tag->owner || it == ctx->tag || it->map_count != 1 ||
+	    map == NULL || map->tag != it || map->flags != BUS_DMAMAP_IOMMU_KMEM_ALLOC ||
+	    !b->loaded || b->error != 0 || b->memory == NULL || ((uintptr_t)b->memory & PAGE_MASK) != 0 ||
+	    b->size != tx2_buffer_size(slot) || b->writable != tx2_buffer_writable(slot) ||
+	    b->iova == 0 || (b->iova & PAGE_MASK) != 0 || b->iova > (1ULL << 32) - b->size ||
+	    (b->iova < 0xfef00000 && b->iova + b->size > 0xfee00000))
+		return (false);
+	flags = IOMMU_MAP_ENTRY_MAP | IOMMU_MAP_ENTRY_READ |
+	    (b->writable ? IOMMU_MAP_ENTRY_WRITE : 0);
+	IOMMU_DMAMAP_LOCK(map);
+	e = TAILQ_FIRST(&map->map_entries);
+	ok = e != NULL && TAILQ_NEXT(e, dmamap_link) == NULL && e->domain == ctx->domain &&
+	    e->start == b->iova && e->end == b->iova + b->size && e->flags == flags;
+	IOMMU_DMAMAP_UNLOCK(map);
+	return (ok);
+}
+
+/* Match a leaf to a full wired page, including its access rights. */
+static bool
+tx2_leaf(const struct tx2_arena *a, uint64_t iova, uint64_t entry)
+{
+	const struct tx2_buffer *b;
+	vm_paddr_t pa;
+	uint64_t flags;
+
+	for (unsigned i = 0; i < a->count; i++) {
+		b = &a->region[i];
+		if (iova < b->iova || iova - b->iova >= b->size)
+			continue;
+		pa = pmap_kextract((vm_offset_t)b->memory + (iova - b->iova));
+		flags = AMDIOMMU_PTE_PR | AMDIOMMU_PTE_IR | (b->writable ? AMDIOMMU_PTE_IW : 0);
+		return (pa != 0 && (pa & ~AMDIOMMU_PTE_PA_MASK) == 0 && entry == (pa | flags));
+	}
+	return (false);
+}
+
+/*
+ * Inspect every nonzero entry, including ones outside the intended ranges.
+ * FreeBSD numbers the children of object page p as 512*p + 1 + index
+ * (x86/iommu/iommu_utils.c). Walk only VM pages of the parent's own
+ * AMD translation object. Never follow a raw PTE as a kernel pointer.
+ */
+static bool
+tx2_walk(struct amdiommu_domain *ad, struct tx2_arena *a, vm_page_t page, unsigned level, uint64_t base)
+{
+	const uint64_t *words;
+	vm_page_t child;
+	uint64_t entry, addr, flags;
+	unsigned shift;
+
+	if (level == 0 || level > 6 || !PHYS_IN_DMAP(VM_PAGE_TO_PHYS(page)))
+		return (false);
+	a->tables++;
+	words = (const uint64_t *)PHYS_TO_DMAP(VM_PAGE_TO_PHYS(page));
+	shift = PAGE_SHIFT + 9 * (level - 1);
+	for (unsigned i = 0; i < PAGE_SIZE / sizeof(*words); i++) {
+		entry = atomic_load_64(&words[i]);
+		if (entry == 0)
+			continue;
+		if (shift >= 32 && i != 0)
+			return (false);
+		addr = base | ((uint64_t)i << shift);
+		if (addr > UINT32_MAX)
+			return (false);
+		if (level == 1) {
+			if (!tx2_leaf(a, addr, entry))
+				return (false);
+			a->pages++;
+			continue;
+		}
+		child = vm_page_lookup(ad->pgtbl_obj, page->pindex * 512 + 1 + i);
+		flags = AMDIOMMU_PTE_PR | AMDIOMMU_PTE_IR | AMDIOMMU_PTE_IW |
+		    ((level - 1) << AMDIOMMU_PTE_NLVL_SHIFT);
+		if (child == NULL || entry != (VM_PAGE_TO_PHYS(child) | flags) ||
+		    !tx2_walk(ad, a, child, level - 1, addr))
+			return (false);
+	}
+	return (true);
+}
+
+int
+tx2_arena_empty(device_t dev, bus_dma_tag_t tag, unsigned prior)
+{
+	struct amdiommu_domain *ad;
+	int error;
+
+	error = tx2_domain(dev, tag, prior, prior, &ad);
+	if (error != 0)
+		return (error);
+	return (tx2_space(&ad->iodom, 0) && tx2_empty_root(ad) ? 0 : EBUSY);
+}
+
+/* Call only while all maps are stable and quiescent, under one owner. */
+int
+tx2_arena_check(device_t dev, bus_dma_tag_t tag, struct tx2_arena *a, unsigned prior)
+{
+	struct amdiommu_domain *ad;
+	struct bus_dma_tag_iommu *root = (struct bus_dma_tag_iommu *)tag;
+	unsigned expected = 0;
+	bool ok;
+	int error;
+
+	if (a == NULL || a->count == 0 || a->count > TX2_BUFFER_MAX ||
+	    (a->count != 1 && a->count != TX2_BUFFER_MAX) || prior > UINT_MAX - a->count)
+		return (EINVAL);
+	error = tx2_domain(dev, tag, prior + a->count, prior, &ad);
+	if (error != 0)
+		return (error);
+	if (!tx2_space(&ad->iodom, a->count))
+		return (tx2_dma_stop(dev, "unaccounted mappings"));
+	for (unsigned i = 0; i < a->count; i++) {
+		const struct tx2_buffer *b = &a->region[i];
+
+		if (!tx2_map_valid(root->ctx, b, i))
+			return (tx2_dma_stop(dev, "unexpected busdma segment or permissions"));
+		for (unsigned j = 0; j < i; j++) {
+			const struct tx2_buffer *prev = &a->region[j];
+
+			if (prev->iova < b->iova + b->size && b->iova < prev->iova + prev->size)
+				return (tx2_dma_stop(dev, "overlapping mappings"));
+		}
+		expected += b->size / PAGE_SIZE;
+	}
+	a->tables = a->pages = 0;
+	AMDIOMMU_DOMAIN_PGLOCK(ad);
+	ok = vm_page_lookup(ad->pgtbl_obj, 0) == ad->pgtblr &&
+	    tx2_walk(ad, a, ad->pgtblr, ad->pglvl, 0) &&
+	    a->tables == ad->pgtbl_obj->resident_page_count && a->pages == expected;
+	AMDIOMMU_DOMAIN_PGUNLOCK(ad);
+	return (ok ? 0 : tx2_dma_stop(dev, "translation tree or permissions"));
+}
+#endif
 
 #ifndef TX2_COMPANION
 /*
