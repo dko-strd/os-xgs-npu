@@ -8,8 +8,7 @@
  * XGS 4500r1 NetAgent attribute inventory. This stage uses the released
  * SWITCH_INIT on the same boot. It never issues another discovery.
  */
-#include "tx2_mailbox.h"
-#include "tx2_attrs.h"
+#include "tx2_get.h"
 #include <sys/sbuf.h>
 
 static struct tx2_attr_set attrs;
@@ -42,57 +41,9 @@ tx2_previous_init(struct tx2_softc *sc)
 	return (0);
 }
 
-/* The speed may legitimately be SPEED_UNKNOWN (all ones). Only allow
- * that value in reply data, bracketed by the two scratch checks.
- */
-static int
-tx2_get_read(void *arg, unsigned off, uint32_t *word)
-{
-	struct tx2_softc *sc = arg;
-	register_t flags;
-	bool valid;
-
-	if (off < TX2_GET_REPLY + 8 || off > TX2_GET_REPLY + 16 || off % 4 != 0)
-		return (tx2_mb_read(arg, off, word));
-	flags = intr_disable();
-	valid = bus_read_8(sc->bar0, TX2_SCRATCH) == TX2_EXPECTED_SCRATCH;
-	if (valid) {
-		*word = bus_space_read_4(X86_BUS_SPACE_MEM, sc->page[3].handle, off);
-		valid = bus_read_8(sc->bar0, TX2_SCRATCH) == TX2_EXPECTED_SCRATCH;
-	}
-	intr_restore(flags);
-	return (valid ? 0 : EIO);
-}
-
-static int
-tx2_get_send(void *arg, uint16_t tag, unsigned attr)
-{
-	struct tx2_softc *sc = arg;
-	uint32_t msg[8];
-
-	if (tx2_get_request(tag, attr, msg) != 0)
-		return (EINVAL);
-	if (tx2_mb_store(sc, TX2_MB_REQ_LEN, sizeof(msg), 2))
-		return (EIO);
-	for (unsigned i = 0; i < nitems(msg); i++)
-		if (tx2_mb_store(sc, TX2_MB_BODY + 4 * i, msg[i], 2))
-			return (EIO);
-	return (tx2_mb_store(sc, TX2_MB_TURN, 1, 2));
-}
-
-static int
-tx2_get_receipt(void *arg)
-{
-	return (tx2_mb_store(arg, TX2_MB_TURN, 2, 1));
-}
-
 static int
 tx2_sysctl_getattrs(SYSCTL_HANDLER_ARGS)
 {
-	static const struct tx2_attr_ops ops = {
-		.check = tx2_mb_check, .read = tx2_get_read, .send = tx2_get_send,
-		.wait = tx2_mb_wait, .receipt = tx2_get_receipt
-	};
 	struct tx2_softc *sc = arg1;
 	int error, value = 0;
 
@@ -104,7 +55,7 @@ tx2_sysctl_getattrs(SYSCTL_HANDLER_ARGS)
 	sx_xlock(&sc->lock);
 	error = attrs.attempted ? EALREADY : tx2_previous_init(sc);
 	if (error == 0)
-		error = tx2_attrs_once(&attrs, &ports, &ops, sc);
+		error = tx2_attrs_once(&attrs, &ports, &tx2_get_ops, sc);
 	if (error == 0 && attrs.valid) {
 		sc->lab.ports = &ports;
 		sc->lab.attrs = &attrs;

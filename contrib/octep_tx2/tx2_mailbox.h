@@ -13,6 +13,9 @@
 
 #include "tx2_companion.h"
 #include "tx2_discover.h"
+#ifdef TX2_DATA
+#include "tx2_data.h"
+#endif
 
 static int
 tx2_mb_read(void *arg, unsigned off, uint32_t *word)
@@ -36,7 +39,15 @@ tx2_mb_check(void *arg)
 	sx_assert(&sc->lock, SA_XLOCKED);
 	if (stopping || sc->lab.offer.trace.phase != TX2_SDP_ACK_SEEN ||
 	    !sc->state.ready || sc->state.fw.cookie != TX2_MB_COOKIE ||
-	    sc->state.fw.body != TX2_MB_BODY || tx2_stopped_pair(sc) ||
+	    sc->state.fw.body != TX2_MB_BODY ||
+#ifdef TX2_DATA
+	    tx2_data_ack(sc) ||
+	    tx2_mb_read(sc, 8, &word) || word != 0x7fcc ||
+	    tx2_mb_read(sc, 12, &word) || word != 0x8000 ||
+	    tx2_mb_read(sc, 16, &word) || word != 0x8000 ||
+#else
+	    tx2_stopped_pair(sc) ||
+#endif
 	    tx2_mb_read(sc, 0, &word) || word != TX2_MB_COOKIE ||
 	    tx2_mb_read(sc, 4, &word) || word != TX2_MB_BODY)
 		return (ENXIO);
@@ -82,7 +93,11 @@ tx2_mb_wait(void *arg, uint32_t expected)
 	sbintime_t until = sbinuptime() + (expected ? 30 * SBT_1S : SBT_1S);
 
 	do {
+#ifdef TX2_DATA
+		if (tx2_data_ack(sc) ||
+#else
 		if (!tx2_ring_state(sc, TX2_CLAIM_CTL) ||
+#endif
 		    tx2_mb_read(sc, TX2_MB_STATUS, &status) || status > 1)
 			return (EIO);
 		if (status == expected) {
