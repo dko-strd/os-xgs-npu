@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "../contrib/octep_tx2/tx2_jacks.h"
+#include "../contrib/octep_tx2/tx2_lan_ports.h"
 
 static const uint16_t tags[12] = {
 	0x8446, 0x8546, 0x8646, 0x8746, 0x8846, 0x8946, 0x8a46, 0x8b46, 3, 2, 5, 4
@@ -547,10 +548,51 @@ check_revalidation(void)
 #undef STALE
 }
 
+static void
+check_lan(void)
+{
+	static const unsigned order[12] = { 1, 2, 9, 6, 12, 4, 3, 10, 5, 11, 8, 7 };
+	struct fixture f;
+	struct tx2_frame_port p = { 0 };
+	struct tx2_port_bindings b = { 0 };
+	struct tx2_lif_bank bad;
+
+	init(&f, 2, 1, 1000);
+	for (unsigned i = 0; i < 12; i++) {
+		unsigned j = order[i];
+
+		if (i)
+			accepted(&f.bank, j);
+		assert(!tx2_lan_ports(&b, &f.bank, &list, &inventory, 91, j, &p));
+		b.ports[b.count++] = (struct tx2_frame_port){ .jack = j, .tag = tags[j - 1] };
+		for (unsigned k = 0; k <= i; k++) {
+			assert(tx2_lan_ports(&b, &f.bank, &list, &inventory, 91, order[k], &p));
+			assert(p.jack == order[k] && p.tag == tags[p.jack - 1]);
+		}
+		assert(!tx2_lan_ports(&b, &f.bank, &list, &inventory, 92, j, &p));
+		assert(!tx2_lan_ports(&b, &f.bank, &list, &inventory, 91, 13, &p));
+		bad = f.bank;
+		bad.ports[j - 1].target_epoch++;
+		assert(!tx2_lan_ports(&b, &bad, &list, &inventory, 91, 1, &p));
+		bad = f.bank;
+		bad.ports[j - 1].mac[4]++;
+		assert(!tx2_lan_ports(&b, &bad, &list, &inventory, 91, 1, &p));
+		bad = f.bank;
+		bad.acked ^= 1U << (j - 1);
+		assert(!tx2_lan_ports(&b, &bad, &list, &inventory, 91, j, &p));
+		bad = f.bank;
+		bad.phase = TX2_LIF_BANK_PENDING;
+		assert(!tx2_lan_ports(&b, &bad, &list, &inventory, 91, 1, &p));
+	}
+	b.ports[2].tag = tags[3];
+	assert(!tx2_lan_ports(&b, &f.bank, &list, &inventory, 91, 1, &p));
+}
+
 int
 main(void)
 {
 	profile();
+	check_lan();
 	check_moves();
 	check_transport();
 	check_identity();
