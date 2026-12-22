@@ -138,6 +138,22 @@ tx2_recycle_ordered(const struct tx2_recycle_oq *o)
 	    o->completed <= o->fetched && o->fetched <= o->returned + TX2_OQ_DESCS);
 }
 
+/* Extra OUT_CNTS reads around a DMA copy can lead the most recent
+ * CNTS/DBELL pair. Preserve every observation without releasing another
+ * slot. Only observe() can confirm completion against pointer fetches.
+ */
+static inline bool
+tx2_recycle_floor(const struct tx2_recycle_oq *o, uint32_t *floor, uint64_t counts)
+{
+	uint32_t n = counts;
+
+	if (!o || !floor || !tx2_recycle_ordered(o) || !tx2_cursor_count(counts, n) ||
+	    n < *floor || n < o->completed || n > TX2_OQ_DESCS + o->returned)
+		return (false);
+	*floor = n;
+	return (true);
+}
+
 /* Read OUT_CNTS first, then the whole DBELL. Fetch can advance between
  * the reads. Only single-buffer packets can be released in this model.
  * Invariant: returned <= clean <= completed <= fetched <= granted.

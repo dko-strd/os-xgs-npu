@@ -342,9 +342,29 @@ test_boundaries(void)
 	assert(!tx2_recycle_simulate_wrap(UINT32_MAX, 0, 1, NULL));
 }
 
+static void
+test_counter_floor(void)
+{
+	struct tx2_recycle_oq o = { 5, 3, 2, 1 };
+	uint32_t min_count = 0;
+
+	assert(!tx2_recycle_floor(&o, &min_count, 2));
+	assert(tx2_recycle_floor(&o, &min_count, 3));
+	assert(tx2_recycle_floor(&o, &min_count, 7ULL | (12ULL << 32)));
+	assert(o.completed == 3 && o.fetched == 5 && min_count == 7);
+	assert(!tx2_recycle_floor(&o, &min_count, 4));
+	assert(!tx2_recycle_floor(&o, &min_count, 8ULL | (1ULL << 54)));
+	assert(!tx2_recycle_floor(&o, &min_count, TX2_OQ_DESCS + 2));
+	assert(min_count == 7 && tx2_recycle_floor(&o, &min_count, 7));
+	assert(tx2_recycle_floor(&o, &min_count, TX2_OQ_DESCS + 1));
+	assert(!tx2_recycle_floor(NULL, &min_count, 0));
+	assert(!tx2_recycle_floor(&o, NULL, 0));
+}
+
 int
 main(void)
 {
+	test_counter_floor();
 	test_rollover();
 	test_credits();
 	test_bad_rx();
