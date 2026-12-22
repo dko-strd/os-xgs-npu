@@ -39,6 +39,7 @@ struct tx2_lif_bank {
 	enum tx2_lif_bank_phase phase;
 	unsigned completed;
 	uint16_t acked;			/* Bit (jack - 1), including LIF 0. */
+	uint8_t retained_flags;		/* Validated preceding #37 readback. */
 	uint64_t target_epoch;
 	struct tx2_lif_platform platform;
 	struct tx2_lif_evidence ports[TX2_FRAME_PORTS];
@@ -116,7 +117,7 @@ tx2_lif_bank_init(struct tx2_lif_bank *b, const struct tx2_rpc *r, uint64_t epoc
 	}
 	b->phase = TX2_LIF_BANK_STOPPED;
 	if (r == NULL || tx2_lif_bank_overlap(b, sizeof(*b), r, sizeof(*r)) ||
-	    !epoch || b->completed || b->acked || b->target_epoch ||
+	    !epoch || b->completed || b->acked || b->target_epoch || b->retained_flags ||
 	    b->plan.phase != TX2_LIF_UNUSED || r->rc || !tx2_lif_platform_valid(&r->platform))
 		return (EINVAL);
 	for (unsigned i = 0; i < TX2_FRAME_PORTS; i++)
@@ -125,6 +126,7 @@ tx2_lif_bank_init(struct tx2_lif_bank *b, const struct tx2_rpc *r, uint64_t epoc
 	if (tx2_lif_bank_first(r, epoch)) {
 		b->ports[0] = r->plan.port;
 		b->acked = 1;
+		b->retained_flags = tx2_nwa_le16(r->readback + 12) == TX2_LIF_FLAGS;
 	} else if (r->phase != TX2_RPC_READY || r->completed != 1 || r->cmd != TX2_LIF_PLATFORM ||
 	    r->iface != 0 || r->reply_len != TX2_LIF_PLATFORM_BYTES || r->plan.phase != TX2_LIF_UNUSED)
 		return (EPROTO);
@@ -220,10 +222,12 @@ tx2_lif_bank_begin(struct tx2_lif_bank *b, const struct tx2_lif_evidence *e,
 	return (0);
 }
 
-/* Single use. The initial #37 must be entirely zero, as required by
- * tx2_p1_guard. tx2_lif_step checks the correlated command, status,
- * payload and unchanging evidence, and builds only the fixed next call.
- * A successful #5 leaves out empty. Never begin another jack implicitly.
+/* The first twelve bytes of an unused LIF must all be zero. The
+ * initial #37 also requires a zero tail. lif_fpop_read writes only
+ * bytes 0..11. Port1's confirmed readback retained the two flag bytes
+ * from the preceding add at 12..13. A later empty read may carry the
+ * same residue only after observing it in that epoch's last readback.
+ * A successful #5 leaves out empty. Never start another jack implicitly.
  */
 static inline int
 tx2_lif_bank_step(struct tx2_lif_bank *b, const struct tx2_lif_evidence *e, unsigned sequence,
@@ -242,10 +246,13 @@ tx2_lif_bank_step(struct tx2_lif_bank *b, const struct tx2_lif_evidence *e, unsi
 	step = (unsigned)b->plan.phase - TX2_LIF_WAIT_EMPTY;
 	if (!tx2_lif_bank_guard(b, e, step))
 		goto failed;
-	if (step == 0 && (reply == NULL || n != TX2_LIF_ENTRY_BYTES || reply[12] || reply[13]))
+	if (step == 0 && (reply == NULL || n != TX2_LIF_ENTRY_BYTES || reply[13] ||
+	    (reply[12] && (!b->acked || b->retained_flags != 1 || reply[12] != TX2_LIF_FLAGS))))
 		goto failed;
 	if (!tx2_lif_step(&b->plan, e, cmd, rc, reply, n, &out->request))
 		goto failed;
+	if (step == 2)
+		b->retained_flags = tx2_nwa_le16(reply + 12) == TX2_LIF_FLAGS;
 	b->completed++;
 	if (b->plan.phase == TX2_LIF_ACKED) {
 		b->ports[e->jack - 1] = *e;

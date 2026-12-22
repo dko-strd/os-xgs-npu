@@ -310,6 +310,24 @@ reply(struct fixture *f, unsigned seq)
 	a[trailer] = (uint8_t)seq;
 	reject_reply(*l, &e, &f->view, &p);	/* Stale request length at +8. */
 	f->view.slots[idx][8] = (uint8_t)len;
+	if (!k) {
+		struct tx2_rpc_lane no_residue = *l;
+
+		assert(l->bank.retained_flags);
+		no_residue.bank.retained_flags = 0;
+		a[20] = 10;
+		reject_reply(no_residue, &e, &f->view, &p);
+		a[21] = 1;
+		reject_reply(*l, &e, &f->view, &p);
+		a[21] = 0;
+		for (unsigned j = 1; j < 256; j++) {
+			if (j == 10)
+				continue;
+			a[20] = (uint8_t)j;
+			reject_reply(*l, &e, &f->view, &p);
+		}
+		a[20] = seq % 8 == 6 ? 10 : 0;
+	}
 	for (unsigned i = 0; i < 128 && seq == 9; i++) {
 		v = f->view;
 		v.slots[i / 16][i % 16] ^= 1;
