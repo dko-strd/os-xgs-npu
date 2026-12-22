@@ -1,11 +1,14 @@
 <!-- reviewed: 2026-12-22 -->
-# XGS 4500r1 lab runs through Port1 link and stopped queue setup
+# XGS 4500r1 lab runs through the first physical ARP reply
 
-On 2026-12-22 FreeBSD observed a 1 Gbit/s full-duplex link on Port1.
-The NPU acknowledged the association of logical interface (LIF) 4 with
-tag `0x8446`. The host programmed IQ0 and 16 output queues and checked
-all 115 register writes. At this checkpoint the queues were stopped
-and no physical packet transfer had been demonstrated.
+On 2026-12-22 an isolated Linux peer received a 60-byte ARP reply from
+FreeBSD `oxp0` over the physical Port1 jack at 1 Gbit/s full duplex.
+Three separate requests confirmed the ingress tag `0x8446`. The NPU
+had already acknowledged the association with logical interface (LIF) 4.
+The [one-shot trial](#physical-port1-arp-trial-on-2026-12-22) ended with
+the queues stopped, bus mastering off and all DMA mappings pinned.
+This is a lab result for one copper jack. The procedure does not provide
+a working firewall installation.
 
 On 2026-12-21 the XGS 4500r1, board revision 06, acknowledged a FreeBSD
 host request for 16 VF0 rings and 16 additional VFs with one ring each.
@@ -18,7 +21,8 @@ observations and the origin of the register definitions.
 **Keep every front port disconnected through the Port1 baseline scan.** The SDP
 reply can start services on the NPU even while the host queues are
 stopped. Each hardware action needs its own review and approval.
-The commands below stop at offline tests, boot settings and inspection.
+The stages below describe a single run. Never replay the controls as a
+batch or apply them to an already used target.
 
 ## Rebuild and check in a native guest
 
@@ -49,7 +53,7 @@ reuses an existing `sys` directory without checking its contents.
         "./build-tx2/test-$name"
     done
     nm -D /boot/kernel/kernel > build-tx2/exports
-    for name in offer reply nwa attrs check layout buffers service calls link binding program; do
+    for name in offer reply nwa attrs check layout buffers service calls link binding program trial; do
         SYSDIR="$DST/sys" sh contrib/octep_tx2/build.sh "$name"
         m="contrib/octep_tx2/octep_tx2_$name.ko"
         uname -v | cmp - "$m.kernel"
@@ -77,9 +81,38 @@ and every stamp to the running host's `uname -v` before use.
 The separate [KVM mapping test](../../contrib/octep_tx2/tests/dma/README.md)
 grew one private allocation to 35 regions and 33,058 pages and checked
 65,536 output descriptors. No addresses reached a device in that test.
-The [guest Ethernet test](../../contrib/octep_tx2/tests/ifnet/README.md)
-uses synthetic frames. Neither test measures physical traffic. On the
-appliance only the RPC page was mapped until all five calls completed.
+On the appliance only the RPC page was mapped until all five calls completed.
+
+### Isolated Ethernet guest tests
+
+These are separate from the appliance results. Each guest used the
+matching OPNsense 26.7 kernel in single-user mode, with no network
+adapter or device passthrough. Use a fresh snapshot for each case.
+The guest modules inject synthetic ingress into the real FreeBSD
+Ethernet stack. They access no TX2 device or DMA queues.
+
+* The [ifnet test](../../contrib/octep_tx2/tests/ifnet/README.md)
+  checked ARP replies, multicast membership, unsupported transmit
+  requests, carrier changes and refusal to detach on backend failures.
+* The [one-reply backend test](../../contrib/octep_tx2/tests/backend/README.md)
+  passed both `reply` and `abort`. The first compared all 60 output
+  bytes including 18 bytes of zero padding. The second stopped before
+  delivery. Both rejected a matching frame submitted too early, a
+  gratuitous announcement and a VLAN frame. After a further admin
+  down/up cycle, RUNNING stayed clear, carrier stayed down, baud rate
+  stayed zero and direct RX and TX attempts failed. In this kernel
+  `net/if.c` discards the driver's return value for `SIOCSIFFLAGS`.
+  A successful `ifconfig up` alone cannot establish readiness.
+* The later [multi-frame test](../../contrib/octep_tx2/tests/native/README.md)
+  ran two simulated jacks through separate bounded FIFOs. It checked
+  wraparound, overflow, wrong-tag rejection, queue discard on admin
+  or carrier loss, deadline expiry and detach. A stopped native test
+  instance could be renamed and a new one attached under the original
+  name. The guest also produced ARP, IPv4 and IPv6 echo replies and an
+  IPv6 neighbor advertisement. A TCP SYN to a closed port elicited
+  RST+ACK and a UDP datagram elicited ICMP port unreachable. These
+  results cover neither application transfers nor physical isolation.
+  The hardware trial used the one-reply backend.
 
 ## Reproduce the isolated boot
 
@@ -304,6 +337,94 @@ the writes and the DMA synchronization of IQ0 and the descriptor lists.
 All mappings stayed pinned. No queue was enabled, no credits or packet
 doorbells were issued and `IN_PKT_CNT0` retained the SDP acknowledgement.
 
+## Physical Port1 ARP trial on 2026-12-22
+
+The [trial KLD](../../contrib/octep_tx2/octep_tx2_trial.c) came from
+`ce1c4d71`. It operates once on the same guarded PF and holds its
+exclusive lock throughout. The test briefly enables bus mastering.
+It can change state even if the initiating sysctl returns an error.
+
+### Reproduction on a fresh isolated test system
+
+1. Complete the kernel and module checks, fresh target verification,
+   exclusive RPC ownership, measured Port1 link, five acknowledged RPCs
+   and stopped queue checks above. Require the exact 35-region mapping
+   and the verified 115 register writes. A previous trial, uncertain
+   target history, changed PCI state or failed check ends the procedure.
+2. Keep serial access independent of the test. Connect only Port1 to
+   the dedicated peer, with all other front jacks empty. The Linux
+   test interface was alone in a network namespace with no route
+   beyond the connected TEST-NET-1 subnet. It used `192.0.2.2/30`
+   and the synthetic peer MAC in [tx2_stream.h](../../contrib/octep_tx2/tx2_stream.h).
+   Verify 1000 Mbit/s full duplex, an unresolved neighbor for
+   `192.0.2.1` and no existing `oxp0` on FreeBSD. Restrict changes
+   to this isolated peer and the temporary test interface.
+3. Prepare independent peer observation with `AF_PACKET` and the Linux
+   neighbor table. The peer used a 350 ms ARP solicitation retry
+   interval. Arrange a concurrent FreeBSD task to configure the new
+   interface as soon as it appears. Keep other local transmitters off
+   this port. FreeBSD can print its MAC at attach. Keep raw captures,
+   console logs and neighbor output private.
+4. With the verified trial companion loaded, the single trigger was
+   `dev.octep_tx2.0.trial=1`. During the active window the first
+   ordinary peer ping to `192.0.2.1` caused kernel ARP resolution.
+   The [duplex check](../../contrib/octep_tx2/tx2_duplex.h) requires
+   three distinct observations at least 50 ms apart. It rejects a
+   queued burst as multiple witnesses. Only after the third qualifying
+   request did `oxp0` appear. The concurrent FreeBSD task issued
+   `ifconfig oxp0 inet 192.0.2.1/30 up`. The polling window is at
+   most ten seconds with the final second reserved for IQ0. Do not
+   wait for the trial sysctl to return before configuring the interface.
+5. After the trigger returns, read the cached `dev.octep_tx2.0.traffic`
+   report. Check the independent peer observation, `netstat` counters,
+   queue stop results and PF PCI command. Do not trigger a second run.
+   Neither a fetch count nor a successful local output call establishes
+   delivery to the peer.
+
+### What crossed the wire
+
+All three peer ARP requests arrived on OQ14. The driver needed no slot
+copy retries. It delivered only the third request to the stack after
+the measured binding, admin-up and carrier checks. The reported
+big-endian length was 134. The response word matched, the tag at
+offset 16 was `0x8446` in network order, the metadata magic matched,
+the security association index was zero and Ethernet began at byte 82.
+
+FreeBSD produced one 60-byte ARP reply. The
+[backend](../../contrib/octep_tx2/tx2_backend.c) copied the frame and
+the [send check](../../contrib/octep_tx2/tx2_send.h) correlated it with
+the request before the IQ0 post. The Linux peer independently observed
+the 60-byte reply via `AF_PACKET` and its neighbor entry reached
+`REACHABLE`. The ping initiated address resolution. No ICMP reply
+was verified.
+
+| Observation | Result |
+|---|---|
+| Output queues | `resets=16 enabled=16 credits=16 oq_stores=64`. Each queue received one grant of 4096 credits. The store total includes stops. |
+| Input queue | `iq_stores=4 issued=1 fetched=1 returned=1`. IQ0 reset, enable, one post, disable. |
+| IQ0 counters | `pkt=0x404007`, one above the SDP ACK. Low 32 bits of IN_CNTS were 1. `dbell=0x4000000000` had byte offset 64 and pending count zero. |
+| [Stop checks](../../contrib/octep_tx2/tx2_stop.h) | `phase=9 error=0 stop=0 backend=0 complete=1 stopped=16 iq_idle=1 idle=1 master_off=1 drained=1 synced=1`. An independent PCI read returned command `0x0002`. |
+| Interface counters | `netstat` showed one input and one output packet, 60 bytes each, with `Oerrs=1`. The backend reported `rejected=0`. The cause of the output error remains unknown. |
+
+These last two counters cover different paths. The
+[ifnet transmit routine](../../contrib/octep_tx2/tx2_ifnet.c) can count
+an error before it invokes the backend. No trace identified which path
+accounted for this event.
+
+OQ13 also counted one packet that the driver did not consume. It could
+have been related to the ping attempt. Its contents are unknown.
+OQ13 and OQ14 retained `OUT_SLIST_DBELL=0x10000000ff0`, byte offset
+256 and 4080 credits remaining. OQ0 retained 4096. The 16-credit
+change on each active queue exceeds its packet count. Do not derive a
+software consumer position or a safe refill count from that difference.
+
+Two post-stop observations on the NPU with `txcsr` showed low 16 bits
+`0x0001` for `SDPX_OUT_MCAST_CTL` and `0xffff` for
+`SDPX_OUT_DROP_STATEX[0]`. `OUT_WMARK` read `0x400`. These readings
+describe the stopped state only. The driver retained the mappings,
+queue data and closed interface. No queue restart or memory release
+was tested.
+
 ## Stop conditions
 
 The claim consumes its opportunity before the store and blocks further
@@ -323,5 +444,7 @@ cannot establish that every posted write has arrived. Keep all DMA pages
 and mappings pinned even after bus mastering is off. No release after
 device DMA has been validated.
 
-Packet tests still need measured ingress tags, a reply through the
-FreeBSD stack and isolation and firewall checks on copper and SFP+.
+Physical tests still need repeated packet delivery, IPv4 and IPv6,
+TCP and UDP application traffic, independently measured bindings on the
+other eleven jacks, isolation between ports and OPNsense firewall
+enforcement. No SFP+ traffic was tested.

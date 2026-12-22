@@ -2,10 +2,10 @@
 # OCTEON TX2 - Marvell CN9xxx
 
     PCI id     177d:b200   (VF 177d:b203)
-    driver     octep_tx2_pf (lab only), no network interfaces yet
+    driver     octep_tx2_offer and companions (lab only)
     platforms  xgs1ul, xgs1ul_4x80, xgs2u, xgs2ub
     hardware   XGS 4500r1 under SFOS and OPNsense 26.7
-    state      Port1 gigabit link, five RPCs and stopped queue setup verified
+    state      One physical ARP exchange through FreeBSD oxp0 on Port1
 
 ## XGS 4500r1 under SFOS
 
@@ -30,7 +30,7 @@ seven SoC ports. The status in `/sys/kernel/nwa_pports/status` was 1 (ports crea
 | PortF3 | pport_l5 | 3 |
 | PortF4 | pport_l4 | 2 |
 
-These are software interface indices. Packet tags still need separate verification. The host
+These are software interface indices. Only Port1 has a separately measured packet tag. The host
 bound all 16 enabled `177d:b203` virtual functions to `vfio-pci`. The NPU logged 16 rings for
 VF0, one per VFx and 16 VFs in its SDP negotiation. Assigning a VF to each jack would not
 reproduce the observed interface structure.
@@ -50,13 +50,13 @@ reproduce the observed interface structure.
   for byte 8 of vendor-specific extended capability (VSEC) `0x00a3` to equal 1. Here the
   capability was at `0x4c8`. All 32 samples at one-second intervals read 0 at `0x4d0` while
   the SFOS host driver reported RUNNING. This measures a running system only. The value during
-  a cold boot with FreeBSD is unknown.
+  the later FreeBSD preflight was also zero.
 
-Keep the CN83XX probe restricted to `177d:a300`. The [TX2 lab runs](../octeontx/tx2-lab.md)
-confirmed a physical link on one switched copper jack. The next step
-is to measure traffic in both directions through the FreeBSD stack.
-Repeat on one direct SFP+ cage and check port
-isolation before introducing VLANs or offload.
+Keep the CN83XX probe restricted to `177d:a300`. On the XGS 4500r1 an
+isolated peer received one ARP reply through the [TX2 lab driver](../octeontx/tx2-lab.md).
+The trial stopped the queues and closed the interface after that exchange.
+Sustained traffic, SFP+ operation, port isolation and OPNsense firewall
+enforcement still need physical tests.
 
 ### Reading the PCI status
 
@@ -194,8 +194,8 @@ reply. No host access to that counter, ownership change or acknowledgement
 was attempted. The BSP cross-check below narrows the protocol question. Verify ring ownership,
 DMA isolation and recovery before any write. In particular do not echo the
 offer, issue the CN83XX SLI handshake, post HOST_READY, or apply the modern
-Marvell attach path. Recheck NWA publication after a separately reviewed handshake. Port tags,
-isolation, firewall traversal and traffic in either direction remain untested.
+Marvell attach path. Recheck NWA publication after a separately reviewed handshake. This
+December 18 run tested no port tags, isolation, firewall traversal or packet traffic.
 
 ### Cross-check against the Sophos BSP
 
@@ -774,8 +774,8 @@ reported by the target do not represent individual Ethernet jacks.
 RPC 37 cannot show whether another physical port already references
 LIF 4. A controlled binding requires a fresh target and exclusive RPC
 ownership, a measured link transition and the expected MAC and tag.
-An independent ingress measurement is still needed before the
-[port checks](../../contrib/octep_tx2/tx2_ports.h) can accept packets.
+The [port checks](../../contrib/octep_tx2/tx2_ports.h) also require an
+independent ingress measurement. The later Port1 trial supplied one.
 
 ### RPC source cross-checks
 
@@ -830,7 +830,7 @@ Only the NetAgent entry for `0x8446` changed when an isolated peer
 connected to Port1. Both ends reported 1 Gbit/s full duplex. The NPU
 accepted LIF 4 with offload disabled and acknowledged its physical port
 update. The [lab record](../octeontx/tx2-lab.md#port1-link-and-stopped-queues-on-2026-12-22)
-separates this link evidence from the still unmeasured packet tag.
+records this link evidence separately from the later packet measurement.
 
 * **NetAgent.** The BSP's `module-host/mv_nwa_host.h` (306–313,
   327–329, 390–396) places `port` and `dev_id` at command offsets +8
@@ -852,6 +852,35 @@ separates this link evidence from the still unmeasured packet tag.
   accounts for 10 stores on pair 0 and seven each on pairs 1–15.
   Only pair 0 received instruction queue storage. All 115 readbacks
   matched with the queues disabled.
+
+### First physical ARP reply
+
+On 2026-12-22 the XGS 4500r1 received three separate broadcast ARP
+requests on Port1. All three arrived on output queue 14 with the
+network-order tag `0x8446`. This is the first packet evidence for the
+mapping of a front jack. LIF 4 is its software index. The OQ number
+identifies where those frames arrived and does not identify a jack.
+
+The [frame parser](../../contrib/octep_tx2/tx2_frame.h) matched the
+big-endian length 134, the little-endian response word with opcode
+`0x8003`, metadata magic `0xa29943b4` and a zero security association
+index. The length excludes the first eight bytes and includes the
+eight-byte response, 66 private bytes and a 60-byte Ethernet frame.
+The tag starts at byte 16 and the destination MAC at byte 82.
+
+After the third observation the [trial](../../contrib/octep_tx2/octep_tx2_trial.c)
+created `oxp0` and delivered just that request through normal FreeBSD
+Ethernet input. The [backend](../../contrib/octep_tx2/tx2_backend.c)
+captured one matching 60-byte stack reply. The host posted a single
+[IQ0 instruction](../../contrib/octep_tx2/tx2_send.h) with the Port1 tag.
+The counters confirmed a fetch. The independent Linux peer observed
+the reply on the wire and its neighbor entry reached `REACHABLE`.
+
+The [lab record](../octeontx/tx2-lab.md#physical-port1-arp-trial-on-2026-12-22)
+includes the stop checks, retained queue state and one unexplained output
+error. A further OQ13 count was left unconsumed. No ICMP response was
+verified on the appliance. The separate [guest tests](../octeontx/tx2-lab.md#isolated-ethernet-guest-tests)
+used synthetic ingress and exercised additional protocols entirely in KVM.
 
 ## What is known without the hardware
 
