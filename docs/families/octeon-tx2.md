@@ -1,11 +1,11 @@
-<!-- reviewed: 2026-12-21 -->
+<!-- reviewed: 2026-12-22 -->
 # OCTEON TX2 - Marvell CN9xxx
 
     PCI id     177d:b200   (VF 177d:b203)
     driver     octep_tx2_pf (lab only), no network interfaces yet
     platforms  xgs1ul, xgs1ul_4x80, xgs2u, xgs2ub
     hardware   XGS 4500r1 under SFOS and OPNsense 26.7
-    state      SDP acknowledged, 12 external NetAgent ports queried, no traffic yet
+    state      SDP, 12 external NetAgent ports and two RPC reads verified, no traffic yet
 
 ## XGS 4500r1 under SFOS
 
@@ -52,10 +52,11 @@ reproduce the observed interface structure.
   the SFOS host driver reported RUNNING. This measures a running system only. The value during
   a cold boot with FreeBSD is unknown.
 
-Keep the CN83XX probe restricted to `177d:a300`. The next hardware milestone is to verify the
-TX2 SDP handshake before any queue or DMA setup.
-The first packet test needs both directions on one direct cage and one switched copper port,
-with port isolation checked before introducing VLANs or offload.
+Keep the CN83XX probe restricted to `177d:a300`. The [TX2 lab runs](../octeontx/tx2-lab.md)
+reached the target firmware from FreeBSD. The next steps are to confirm
+one switched copper jack by link transitions and then measure traffic
+in both directions. Repeat on one direct SFP+ cage and check port
+isolation before introducing VLANs or offload.
 
 ### Reading the PCI status
 
@@ -173,7 +174,7 @@ The NPU console was logged out after inspection.
   child. The target kernel exposed `sdp_host_handshake_fn` and the two ring
   attribute functions.
 
-### The next gate is SDP
+### Identifying the SDP exchange
 
 The historical [CN93xx host exchange](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_target/blob/43c260ad1f7beb25a15c4644c82995ef858f7d57/host/drivers/legacy/modules/driver/src/host/osi/cn93xx_pf_device.c#L1239-L1339)
 and the [target implementation](https://github.com/wkang2050/linux-yocto/blob/c21bc816fb909dc564eb2666e4635b64f0e8b9a6/drivers/soc/marvell/octeontx2-sdp/sdp.c#L1068-L1097)
@@ -744,6 +745,84 @@ with the same SYSDIR and kernel checks as the lab PF. These are explicit
 one-shot lab stages. They have no automatic startup hook. Inspect cached
 `dev.octep_tx2.0.inventory` and `dev.octep_tx2.0.attrs` for the separate
 outcomes. Stop on an error, a changed identity or a stuck mailbox.
+
+## First native RPC reads on 2026-12-22
+
+On a fresh target boot the XGS 4500r1 repeated the full SDP exchange.
+At +38 s the NetAgent mailbox was ready. This time the host checked
+the entire SWITCH_INIT reply **before acknowledgement**, including
+version 0. The inventory and all 48 attribute GETs matched the previous
+run. The [lab record](../octeontx/tx2-lab.md#fresh-boot-through-the-first-rpc-reads-on-2026-12-22)
+gives the exact order, build checks and cached reports.
+
+FreeBSD expanded the PF to 16 stopped ring pairs and assigned all 16
+to the PF. With one 4 KiB DMA page mapped, the target accepted an
+eight-slot low priority RPC ring and answered two requests. No high
+priority ring, active packet queue or host VF was needed for these
+reads. The host disabled bus mastering after each request. The page
+remained pinned.
+
+| RPC | Payload returned by the NPU | Interpretation |
+|---|---|---|
+| 36 | 232 bytes, `XGS_1UL`, `UNKNOWN_VERSION`, `AMDA0203-0002` | ID 3, 18 cores, 128 maximum interfaces, one RPC ring, one PF, 16 VFs and 15 workers |
+| 37 | 14 bytes for base LIF 4, zero MAC, MTU, flags and DF | Empty logical interface at the time of this read |
+
+RPC 36 independently confirms the NPU board identifier seen in the
+SFOS DPDK log. Preserve the separate SMBIOS-derived `AMDA0209-0002`.
+The version string cannot identify the firmware build. The 16 VFs
+reported by the target do not represent individual Ethernet jacks.
+RPC 37 cannot show whether another physical port already references
+LIF 4. A controlled binding requires a fresh target and exclusive RPC
+ownership, a measured link transition and the expected MAC and tag.
+An independent ingress measurement is still needed before the
+[port checks](../../contrib/octep_tx2/tx2_ports.h) can accept packets.
+
+### RPC source cross-checks
+
+The target's `usfp` digest matched the [Build 576 archive](#netagent-and-switch-tags-in-the-complete-image)
+and `usfp_rh.ko` matched SHA-256
+`971bf93b89bfa8778eee3bbec08a47be66e23dbdb8ed8d6f82dc88bb3d5d0d82`.
+Offsets below refer to that archive's TX2 target and the host's
+`usfp-firewall-hw/usfp_firewall.ko`. Both kernel modules declare GPL
+in their module metadata. This does not establish a licence for the
+userspace executable. The BSD-2-Clause lab code implements the observed
+interface independently. No vendor implementation is included.
+
+* **Notification.** In the BSP endpoint tree,
+  `target/drivers/pcie_ep/src/barmap.h`, `npu_bar_map_init()` (92–117,
+  156–160) includes the SPI base and the SETSPI_NSR offset in the
+  published map. In `host/drivers/legacy/modules/driver/src/host/linux/kernel/drv/facility.c`,
+  `mv_send_facility_dbell()` (161–184) adds the local index to the
+  published start. For RPC index 0 the resulting interrupt is 155.
+  The [TX2 transport](../../contrib/octep_tx2/tx2_transport.h) uses
+  that absolute value once per notification.
+* **DPI.** The BSD-3-Clause SDK `cavm-csrs-dpi.h` cited above
+  (5603–5641, 5697–5702) gives MPS at bits 6–4, MRRS at 2–0 and MOLR
+  at 17–8. The target's `drivers/dpi_dma/soc_otxx.c`,
+  `otxx_dma_sync()` (227–230, 262–278), selects port 1 for this route.
+  The GPL-2.0 host `osi/octeon_device.c`, `octeon_wait_for_npu_base()`
+  (1731–1762), adjusts DPI limits. The two FreeBSD calls completed
+  with the original target limits of 128 bytes each for MPS and MRRS.
+* **Ring layout.** The [CN83XX configuration](../../contrib/octep/octep_rpc.c)
+  writes zero at RPC state offset 88 in `octep_rpc_configure()`.
+  The SFOS host at .text 0x11998–0x119c0 and 0x11ed6–0x11eef uses
+  72 there, the offset of the posted counter. It places 256 slots at
+  +232. In `usfp_rh.ko`, `rpc_handler_init` (0x29a8–0x29c0),
+  `refresh_cfg` (0x22b0–0x258c) and `process_ring` (0x136c–0x1384)
+  allow zero active high priority rings and use the descriptor offset
+  and count at +92 and +96. The [tested TX2 profile](../../contrib/octep_tx2/tx2_rpc.h)
+  used 72 at +88 and eight slots at +4096.
+* **Completion.** Target `rpc_cmd_put` (0x10d4–0x1160) and host
+  `__rpc_cmd` (0x11ff7–0x1203a) agree on the additive trailer after
+  the padded reply. Target `platform_read` (0x3048) and `lif_fpop_read`
+  (0xc884–0xc8ec) supply the two payloads. The latter leaves the last
+  two bytes untouched. The [LIF decoder](../../contrib/octep_tx2/tx2_lif.h)
+  gives them no meaning.
+* **Binding limits.** In `usfp`, `fp_state_init` (0x885ef0–0x885f1c)
+  initializes both physical port maps to all ones. The target module's
+  `pport_fpop_update` (0xb3b0) updates two entries without removing
+  other aliases. A host restart or an empty RPC ring alone cannot
+  establish that those initial maps survive unchanged.
 
 ## What is known without the hardware
 

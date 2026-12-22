@@ -57,7 +57,7 @@
 | 37 | [The RPC facility, and the LIF gate behind the return direction](families/octeon-tx-rpc.md) | | | 2026-10-07 | 2027-01-05 |
 | 38 | [OCTEON TX - Cavium CN83XX](families/octeon-tx.md) | | | 2026-10-11 | 2027-01-09 |
 | 39 | [OCTEON TX2 98XX - Marvell CN98XX](families/octeon-tx2-98xx.md) | | | 2026-12-02 | 2027-03-02 |
-| 40 | [OCTEON TX2 - Marvell CN9xxx](families/octeon-tx2.md) | | | 2026-12-21 | 2027-03-21 |
+| 40 | [OCTEON TX2 - Marvell CN9xxx](families/octeon-tx2.md) | | | 2026-12-22 | 2027-03-22 |
 | 41 | [What one appliance has and the other does not](families/parity.md) | | | 2026-10-24 | 2027-01-22 |
 | 42 | [How each vendor version numbers the control channel's commands, and how the drivers tell](families/rpc-numbering.md) | | | 2026-10-25 | 2027-01-23 |
 | 43 | [TOPAZ](families/topaz.md) | | | 2026-12-02 | 2027-03-02 |
@@ -90,7 +90,7 @@
 | | <a name="kind-octeontx"></a>**OCTEON TX provenance** &nbsp;<sub>`docs/octeontx/`</sub> | **3** | **90 days** | | |
 | 67 | [Where the OCTEON TX knowledge came from](octeontx/provenance.md) | | | 2026-10-12 | 2027-01-10 |
 | 68 | [Capturing the XGS 3300 while it runs its own firmware](octeontx/sfos-capture-plan.md) | | | 2026-10-11 | 2027-01-09 |
-| 69 | [XGS 4500r1 lab run through the SDP acknowledgement](octeontx/tx2-lab.md) | | | 2026-12-21 | 2027-03-21 |
+| 69 | [XGS 4500r1 lab runs through the first two RPC reads](octeontx/tx2-lab.md) | | | 2026-12-22 | 2027-03-22 |
 | | <a name="kind-measurements"></a>**The measurements** &nbsp;<sub>`docs/measurements/`</sub> | **138** | **180 days** | | |
 | 70 | [Measurements, by appliance](measurements/README.md) | | | 2026-10-24 | 2027-04-22 |
 | 71 | [Unusual traffic, reported, measured, 2026-10-19](measurements/anomaly-2026-10-19.md) | | | 2026-10-19 | 2027-04-17 |

@@ -1,5 +1,11 @@
-<!-- reviewed: 2026-12-21 -->
-# XGS 4500r1 lab run through the SDP acknowledgement
+<!-- reviewed: 2026-12-22 -->
+# XGS 4500r1 lab runs through the first two RPC reads
+
+On 2026-12-22 the FreeBSD lab driver read the platform identity and an
+empty logical interface (LIF) 4 from the running NPU. Both replies arrived
+by DMA into one dedicated 4 KiB page. At this checkpoint bus mastering
+was off again, the page remained mapped and all packet queues were
+stopped. No physical port had been bound or exercised.
 
 On 2026-12-21 the XGS 4500r1, board revision 06, acknowledged a FreeBSD
 host request for 16 VF0 rings and 16 additional VFs with one ring each.
@@ -9,9 +15,9 @@ No host DMA, queue start, packet transfer or firewall test took place.
 See the [TX2 family notes](../families/octeon-tx2.md) for the earlier
 observations and the origin of the register definitions.
 
-**Keep every front port disconnected.** The reply can start services on
-the NPU even while the host queues are stopped. This record covers one
-isolated run. Each hardware action needs its own review and approval.
+**Keep every front port disconnected through these reads.** The SDP
+reply can start services on the NPU even while the host queues are
+stopped. Each hardware action needs its own review and approval.
 The commands below stop at offline tests, boot settings and inspection.
 
 ## Rebuild and check in a native guest
@@ -36,20 +42,21 @@ reuses an existing `sys` directory without checking its contents.
     DST="$PWD/src-26.7-12334a596709"
     test ! -e "$DST"
     NONET=1 SRCPOOL="$PWD" DST="$DST" sh contrib/npuep/fetch-sources.sh
-    for name in sdp offer reply; do
-        cc -std=c11 -O2 -Wall -Wextra -Werror "tools/test-tx2-$name.c" -o "test-$name"
-        "./test-$name"
+    mkdir -m 700 build-tx2
+    for name in sdp map frame nwa ports offer reply discover attrs queue rings lif rpc flight run send; do
+        cc -std=c11 -O2 -Wall -Wextra -Werror "tools/test-tx2-$name.c" -o "build-tx2/test-$name"
+        "./build-tx2/test-$name"
     done
-    SYSDIR="$DST/sys" sh contrib/octep_tx2/build.sh offer
-    SYSDIR="$DST/sys" sh contrib/octep_tx2/build.sh reply
-    cd contrib/octep_tx2
-    nm -D /boot/kernel/kernel > exports
-    for m in octep_tx2_offer.ko octep_tx2_reply.ko; do
+    nm -D /boot/kernel/kernel > build-tx2/exports
+    for name in offer reply nwa attrs check layout buffers service calls; do
+        SYSDIR="$DST/sys" sh contrib/octep_tx2/build.sh "$name"
+        m="contrib/octep_tx2/octep_tx2_$name.ko"
         uname -v | cmp - "$m.kernel"
         readelf -S "$m" | grep '\.SUNW_ctf'
-        nm -u "$m" > imports
+        nm -u "$m" > build-tx2/imports
         awk 'NR == FNR { if (NF == 3) exports[$3] = 1; next }
-            $1 == "U" && !($2 in exports) { print "missing", $2; exit 1 }' exports imports
+            $1 == "U" && !($2 in exports) { print "missing", $2; exit 1 }' build-tx2/exports build-tx2/imports
+        cp "$m" "$m.kernel" build-tx2/
         sha256 "$m" "$m.kernel"
     done
 
@@ -60,11 +67,16 @@ imports against kernel exports. In a guest without a matching PF the
 offer driver loaded and unloaded, and the reply module alone refused to
 load. Neither check exercises device access.
 
-Build both modules together from one revision. They share the private
+Build the offer driver and all companions from one revision. They share the private
 [PF layout](../../contrib/octep_tx2/tx2_pf.h), including its lock and BAR
 mappings. Keep the revision, digests and `.ko.kernel` stamps with the
 build off the appliance. Compare every transferred file to that build
 and every stamp to the running host's `uname -v` before use.
+
+The separate [KVM mapping test](../../contrib/octep_tx2/tests/dma/README.md)
+grew one private allocation to 35 regions and 33,058 pages and checked
+65,536 output descriptors. No addresses reached a device in that test.
+Only the RPC page was mapped on the appliance through the two reads below.
 
 ## Reproduce the isolated boot
 
@@ -94,7 +106,7 @@ to check the unbound PF. Keep identifying output private. Under
 `dev.amdiommu.0` both `dma` and `ir` read 1. The checks below also
 inspect the PF's DMA domain.
 
-## What guarded this run
+## Checks before the first ring claim
 
 The [offer driver](../../contrib/octep_tx2/octep_tx2_pf.c) owned the sole
 `177d:b200` PF, function 0, revision 0. No other TX2 driver or standalone
@@ -124,7 +136,7 @@ restore configuration on unbound devices through FreeBSD's
   cookie/body 0/0. Ring control and RINFO were zero. The cached `.offer`
   showed `preflight=1`. A changed baseline ends the run.
 
-## Two separately reviewed stores and the observed result
+## First SDP acknowledgement on 2026-12-21
 
 The following names are relative to `dev.octep_tx2.0`. Reads of `.offer`,
 `.sdp`, `.status` and `.ready` return cached results. The table records
@@ -148,6 +160,88 @@ remained at 0/128. The [trace decoder](../../contrib/octep_tx2/tx2_sdp.h)
 infers global VF slots 64 through 79 from the original reserved span.
 Do not use these slots as PF BAR indices or physical port identifiers.
 
+## Fresh boot through the first RPC reads on 2026-12-22
+
+The same revision 06 board booted the kernel identified above with
+`boot -sv`, 1000 Hz UART polling and AMD IOMMU translation and interrupt
+remapping enabled. The fresh target initially had zero enabled SDP VFs
+and no running `usfp`. Its `usfp` and `usfp_rh.ko` digests matched the
+[Build 576 files](../families/octeon-tx2.md#rpc-source-cross-checks).
+The host PF stayed at 0/128 enabled VFs throughout.
+
+The table gives the order of the one-shot lab controls under
+`dev.octep_tx2.0`. Each trigger takes 1. Load only the matching companion
+for the next stage alongside the resident modules. Check each cached
+report before continuing. Save the report before the next trigger can
+replace it. The numbers of polls describe this run only.
+
+| Module | Trigger | Report | Result |
+|---|---|---|---|
+| offer | `.rescan`, then `.claim` | `.status`, `.ready`, `.offer` | Preflight passed. Ring 0 offered `0xc10006`. |
+| reply | `.reply`, then `.snapshot` | `.sdp`, `.status`, `.ready` | Request `0x404005`, ACK `0x404006` on poll 10. At +38 s the NWA cookie was `0xcafebabe` with body offset `0x34`. |
+| nwa | `.discover` | `.inventory` | The complete 2,020-byte SWITCH_INIT reply had version 0 **before** acknowledgement. The 18 records included 12 external ports. |
+| attrs | `.getattrs` | `.attrs` | All 48 GETs validated again, including 12 distinct unicast MACs. |
+| check | `.inspect` | `.rings` | The first RPC word was `0x0100000000000000`, the other 28 words zero. Ring 0 gave `blocked=0x20` as detailed below. |
+| layout | `.expand`, then `.inspect16` | `.layout` | PF control read back `0x100001`. All 16 stopped pairs matched the ring 0 profile. |
+| layout | `.assign` | `.layout` | EPVF read back `0x800` on 16/16 pairs. The layout stage counted 17 stores including expansion, error 0. |
+| buffers | `.rpcpage` | `.buffers` | One 4096-byte read/write mapping, six AMD translation table pages. |
+| service | `.configure` | `.service` | Eight empty slots, three 64-bit configuration stores and one notification. ACK `0x01000001d7d3ab00` on poll 7. |
+| calls | `.platform` | `.calls` | RPC 36 returned 232 payload bytes on poll 2. |
+| calls | `.initial` | `.calls` | RPC 37 returned 14 payload bytes for base LIF 4 on poll 1. All fields were zero. |
+
+### Why the first ring check blocked
+
+The [initial scan](../../contrib/octep_tx2/tx2_queue.h) flags nonzero
+interrupt levels. Both LEVELS words were `UINT64_MAX`. The input and
+output controls read `0x14000000` and `0x10000000000`. Other sampled
+queue configuration including EPVF was zero. The SDP acknowledgement
+remained in `IN_PKT_CNT0`. The scan reports `EBUSY` for the levels bit.
+The [layout check](../../contrib/octep_tx2/tx2_rings.h) requires the
+exact stopped profile. Do not ignore other blockers, clear the levels
+or clear the packet counter. Assignment left the queues disabled.
+
+A target-side read with
+`txcsr -q -a0 -b1 DPIX_EBUS_PORTX_CFG` returned `0x10000` in the low
+48 bits. For this PEM 2 setup, DPI 0 port 1 had MOLR 256 and both MPS
+and MRRS 128 bytes. Host PCIe Device Control was `0x2950`. The lab
+driver left the target DPI configuration unchanged.
+
+### How the two calls completed
+
+The [transport](../../contrib/octep_tx2/tx2_transport.h) used the low
+priority ring only. Relative to BAR4 `+0x02300000` it wrote the words
+at +88 and +96 before publishing `0x00000001d7d3ab00` at +0. The target
+raised byte 7. Each notification used a single 32-bit write of absolute
+SPI 155 to SETSPI_NSR at BAR4 `+0x03c00040`. Never read the interrupt
+distributor, even to flush writes.
+
+For each [call](../../contrib/octep_tx2/tx2_exchange.h), FreeBSD
+synchronized the same DMA page for device reads and writes. It staged
+and checked a 16-byte descriptor at +4096 plus 16 times the slot index.
+The descriptor held the mapped address, request length and
+`NO_AGG_DMA` flag, with POST clear. Only then did it enable bus
+mastering, publish the posted count at +72 and notify once. The done
+count at +80 caught up to 1 and then 2. After each completion the host
+waited 100 µs, disabled bus mastering, checked pending transactions and
+the mapping, and synchronized the page for CPU access.
+
+The [reply check](../../contrib/octep_tx2/tx2_rpc.h) verifies the
+eight-byte header, including status, direction, command, seed progression
+and length. The LE32 trailer after the four-byte-aligned payload is the
+first LE32 header word plus the new done count modulo 2³². This additive
+check uses no CRC. The trailer started at page offset 240 for
+RPC 36 and 24 for RPC 37. Both reports had `master_off=1 drained=1
+synced=1 trailer=1 bounded=1 complete=1 error=0`. PCI command returned
+to `0x0002`.
+
+* RPC 36 had no request payload. The [platform decoder](../../contrib/octep_tx2/tx2_lif.h)
+  matched `XGS_1UL`, board `AMDA0203-0002`, ID 3, 18 cores, 128 interfaces
+  maximum, one RPC ring, one PF, 16 VFs and 15 workers. These are target
+  platform fields. The host did not enable SR-IOV.
+* RPC 37 requested one entry using 12 bytes with base index `4 << 12`
+  and VLAN 0. An empty LIF 4 does not establish an empty physical port
+  table, a jack-to-tag mapping or a working Ethernet path.
+
 ## Stop conditions
 
 The claim consumes its opportunity before the store and blocks further
@@ -161,5 +255,16 @@ counter, replay a store or assume a host reboot reset the NPU.
 
 The reply invalidates the prior snapshot. Only an acknowledged reply
 allows the companion to refresh it. `.ready` describes the facility map.
-Queue ownership, link state, traffic isolation and a safe release of the
-claimed ring remain outside this experiment.
+Any unexpected mapping, descriptor, counter, reply or guard failure ends
+the RPC sequence. Do not retry or unload. The pending-transaction check
+cannot establish that every posted write has arrived. Keep the DMA page
+and its mapping pinned even after bus mastering is off. No release after
+device DMA has been validated.
+
+Before a port binding, establish exclusive ownership since a fresh target
+boot, check the physical port table's initial state and correlate one
+isolated link transition with the expected tag and unique MAC. The next
+checks are a single offload-disabled LIF, its readback and a physical
+port binding. Packet tests still need measured ingress tags, a reply
+through the FreeBSD stack and isolation and firewall checks on copper
+and SFP+.
