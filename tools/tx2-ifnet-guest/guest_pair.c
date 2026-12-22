@@ -1,0 +1,349 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 Abdelmonem Awad <eg2@live.com>
+ * Origin: os-xgs-npu (https://github.com/AbdelmonemAwad/os-xgs-npu). Any copy, port, translation or
+ * rewrite of this file, by any person or tool, must keep these lines and the BSD-2-Clause licence
+ * text; removing them infringes the author's copyright.
+ *
+ * Synthetic two-port test. Only the first port receives a live deadline.
+ * No endpoint driver, mailbox or physical transport is involved.
+ */
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/kernel.h>
+#include <sys/epoch.h>
+#include <sys/lock.h>
+#include <sys/mbuf.h>
+#include <sys/module.h>
+#include <sys/reboot.h>
+#include <sys/socket.h>
+#include <sys/sx.h>
+#include <sys/sysctl.h>
+#include <net/if.h>
+#include <net/if_var.h>
+#include <net/if_types.h>
+#include <net/ethernet.h>
+
+#include "tx2_native.h"
+
+#if !defined(TX2_RUNNING_GET) || !defined(TX2_VLAN) || !defined(__amd64__) || __FreeBSD_version != 1501000
+#error "This test requires the lab amd64 kernel and the VLAN and running GET front end"
+#endif
+
+#define REQUIRE(x) do {								\
+	if (!(x)) {								\
+		printf("tx2_guest_pair: failed at line %d\n", __LINE__);		\
+		return (EINVAL);						\
+	}									\
+} while (0)
+
+static struct sx guest_lock;
+SX_SYSINIT(guest_sx, &guest_lock, "tx2 pair");
+static struct tx2_native ports[2], duplicate;
+static struct tx2_native_frame out;
+static const uint8_t mac[2][6] = { { 2, 0, 0, 0, 0, 1 }, { 2, 0, 0, 0, 0, 3 } };
+static const struct tx2_port_measurement witness[2] = { { 1, 0x8446, 1 }, { 2, 0x8546, 1 } };
+static unsigned initial, down_epoch, completed;
+static uint64_t dropped;
+static bool ready;
+
+/* Refuse a guest with an existing Ethernet interface, including one
+ * which happens to be down. Only loopback may be up at load time.
+ */
+static int
+check_interface(if_t ifp, void *arg __unused)
+{
+	if (if_gettype(ifp) == IFT_LOOP)
+		return (0);
+	return (if_gettype(ifp) == IFT_ETHER || (if_getflags(ifp) & IFF_UP) ? EBUSY : 0);
+}
+
+static int
+guest_check(void)
+{
+	struct epoch_tracker et;
+	int error;
+
+	if (vm_guest != VM_GUEST_KVM || (boothowto & RB_SINGLE) == 0 ||
+	    strcmp(version, "FreeBSD 15.1-RELEASE-p1 stable/26.7-n283674-12334a596709 SMP\n") != 0)
+		return (ENXIO);
+	NET_EPOCH_ENTER(et);
+	error = if_foreach(check_interface, NULL);
+	NET_EPOCH_EXIT(et);
+	return (error);
+}
+
+static int
+attach_pair(void)
+{
+	struct tx2_nwa_init list = { .count = 12, .mux_count = 1 };
+	struct tx2_port_bindings binding;
+	struct tx2_native_status st;
+
+	for (unsigned i = 0; i < TX2_FRAME_PORTS; i++) {
+		list.ports[i].tag = tx2_ports_hypothesis[i];
+		list.ports[i].flags = 1;
+	}
+	REQUIRE(tx2_ports_bind(&list, witness, 2, &binding) == TX2_PORTS_OK);
+	REQUIRE(tx2_native_attach(&ports[1], &binding.ports[1], mac[1]) == 0);
+	REQUIRE(tx2_native_stop(&ports[1]) == 0);
+	REQUIRE(tx2_native_attach(&duplicate, &binding.ports[0], mac[1]) == EEXIST);
+	REQUIRE(tx2_native_attach(&ports[0], &binding.ports[0], mac[0]) == 0);
+	REQUIRE(tx2_native_attach(&duplicate, &binding.ports[0], mac[0]) == EEXIST);
+	REQUIRE(duplicate.state == NULL);
+	REQUIRE(tx2_native_enable(&ports[0], sbinuptime() + 60 * SBT_1S) == 0);
+	initial = tx2_native_epoch(&ports[0], &st);
+	REQUIRE(st.attached && st.enabled && !st.admin && !st.link && !st.stopped);
+	REQUIRE(tx2_native_publish(&ports[0], 1000, initial) == EINPROGRESS);
+	REQUIRE(tx2_native_detach(&ports[0]) == EBUSY);
+	return (0);
+}
+
+/* Broadcast request from a synthetic TEST-NET-1 peer. */
+static const uint8_t request[] = {
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2, 0, 0, 0, 0, 2, 8, 6,
+	0, 1, 8, 0, 6, 4, 0, 1, 2, 0, 0, 0, 0, 2, 192, 0, 2, 2,
+	0, 0, 0, 0, 0, 0, 192, 0, 2, 1
+};
+
+static int
+ingress(unsigned dst, unsigned source, uint8_t vid)
+{
+	uint8_t slot[TX2_FRAME_RX_PREFIX + 64] = {
+		[14] = 3, 0x80, [18] = 0xa2, 0x99, 0x43, 0xb4
+	};
+	uint8_t *f = slot + TX2_FRAME_RX_PREFIX;
+
+	slot[7] = sizeof(slot) - 8;
+	slot[16] = witness[source].ingress_tag >> 8;
+	slot[17] = witness[source].ingress_tag & 0xff;
+	memcpy(f, request, 12);
+	if (vid != 0) {
+		f[12] = 0x81;
+		f[15] = vid;
+		f += 4;
+	}
+	memcpy(f + 12, request + 12, sizeof(request) - 12);
+	return (tx2_native_rx(&ports[dst], slot, sizeof(slot)));
+}
+
+/* Go through the driver's real if_transmit callback, including on the
+ * stopped port. The same mbuf layout must succeed with a live carrier.
+ */
+static int
+submit(if_t ifp, unsigned source)
+{
+	struct epoch_tracker et;
+	struct mbuf *m;
+	uint8_t *f;
+	int error;
+
+	m = m_gethdr(M_NOWAIT, MT_DATA);
+	if (m == NULL)
+		return (ENOMEM);
+	m->m_len = m->m_pkthdr.len = TX2_FRAME_MIN;
+	f = mtod(m, uint8_t *);
+	memset(f, 0, TX2_FRAME_MIN);
+	memcpy(f, request, sizeof(request));
+	memcpy(f + 6, mac[source], 6);
+	memcpy(f + 22, mac[source], 6);
+	NET_EPOCH_ENTER(et);
+	error = if_transmit(ifp, m);
+	NET_EPOCH_EXIT(et);
+	return (error);
+}
+
+static int
+blocked(if_t ifp, unsigned i)
+{
+	REQUIRE(if_getlinkstate(ifp) == LINK_STATE_DOWN && if_getbaudrate(ifp) == 0);
+	REQUIRE(submit(ifp, i) == ENETDOWN);
+	REQUIRE(ingress(i, i, 0) == ENETDOWN);
+	REQUIRE(tx2_native_take(&ports[i], &out) == ENETDOWN && out.length == 0);
+	return (0);
+}
+
+static int
+isolated(if_t ifp)
+{
+	struct tx2_native_status st;
+	unsigned generation;
+
+	generation = tx2_native_epoch(&ports[1], &st);
+	REQUIRE(tx2_native_enable(&ports[1], sbinuptime() + SBT_1S) == EALREADY);
+	REQUIRE(tx2_native_publish(&ports[1], 1000, generation) == ENETDOWN);
+	REQUIRE(!(if_getdrvflags(ifp) & IFF_DRV_RUNNING));
+	REQUIRE(blocked(ifp, 1) == 0 && ingress(1, 1, 100) == ENETDOWN);
+	REQUIRE(tx2_native_epoch(&ports[1], &st) == generation);
+	REQUIRE(st.attached && st.stopped && !st.enabled && !st.admin && !st.link);
+	REQUIRE(!st.queued && !st.rx && !st.tx);
+	return (0);
+}
+
+/* Expect the VLAN child to answer through FreeBSD ARP and vlan(4).
+ * Skip unrelated announcements while checking every frame's identity.
+ */
+static int
+vlan_reply(void)
+{
+	const uint8_t *f = out.frame;
+	int error;
+
+	REQUIRE(ingress(0, 1, 100) == EPROTO);
+	REQUIRE(ingress(0, 0, 101) == EACCES);
+	REQUIRE(ingress(0, 0, 100) == 0);
+	for (unsigned i = 0; i < 100; i++) {
+		error = tx2_native_take(&ports[0], &out);
+		if (error == EAGAIN) {
+			pause("tx2arp", MAX(1, hz / 100));
+			continue;
+		}
+		REQUIRE(error == 0 && out.port.jack == 1 && out.port.tag == witness[0].ingress_tag);
+		REQUIRE(out.length >= TX2_FRAME_MIN && memcmp(f + 6, mac[0], 6) == 0);
+		if (memcmp(f, request + 6, 6) != 0)
+			continue;
+		REQUIRE(f[12] == 0x81 && !f[13] && !f[14] && f[15] == 100);
+		REQUIRE(f[16] == 8 && f[17] == 6 && f[24] == 0 && f[25] == 2);
+		REQUIRE(!memcmp(f + 26, mac[0], 6) && !memcmp(f + 32, request + 38, 4));
+		REQUIRE(!memcmp(f + 36, request + 6, 6) && !memcmp(f + 42, request + 28, 4));
+		return (0);
+	}
+	return (ETIMEDOUT);
+}
+
+static int
+exercise(int step, if_t first, if_t second)
+{
+	struct tx2_native_status st;
+	struct tx2_native *b = &ports[0];
+	unsigned current;
+
+	REQUIRE(if_getindex(first) != if_getindex(second));
+	REQUIRE(!memcmp(if_getlladdr(first), mac[0], 6) && !memcmp(if_getlladdr(second), mac[1], 6));
+	REQUIRE(isolated(second) == 0);
+	current = tx2_native_epoch(b, &st);
+	switch (step) {
+	case 1:
+		REQUIRE(st.admin && st.enabled && !st.link && current != initial);
+		REQUIRE(if_getdrvflags(first) & IFF_DRV_RUNNING);
+		REQUIRE(blocked(first, 0) == 0);
+		initial = current;
+		REQUIRE(tx2_native_publish(b, 1000, initial) == 0);
+		REQUIRE(if_getlinkstate(first) == LINK_STATE_UP && if_getbaudrate(first) == 1000000000);
+		REQUIRE(submit(first, 1) == EACCES);
+		REQUIRE(submit(first, 0) == 0);
+		REQUIRE(tx2_native_epoch(b, &st) == initial && st.link && st.queued > 0);
+		dropped = st.dropped;
+		break;
+	case 2:
+		down_epoch = current;
+		REQUIRE(current != initial && !st.admin && !st.link && st.enabled && !st.queued);
+		REQUIRE(st.dropped > dropped && !(if_getdrvflags(first) & IFF_DRV_RUNNING));
+		REQUIRE(tx2_native_publish(b, 1000, initial) == EINPROGRESS);
+		REQUIRE(blocked(first, 0) == 0);
+		break;
+	case 3:
+		REQUIRE(current != initial && current != down_epoch && st.admin && !st.link);
+		REQUIRE(tx2_native_publish(b, 1000, initial) == EINPROGRESS);
+		REQUIRE(blocked(first, 0) == 0);
+		REQUIRE(tx2_native_publish(b, 1000, current) == 0);
+		REQUIRE(submit(first, 0) == 0);
+		REQUIRE(tx2_native_publish(b, 0, current) == 0);
+		REQUIRE(tx2_native_epoch(b, &st) == current && st.admin && !st.link && !st.queued);
+		REQUIRE(blocked(first, 0) == 0);
+		REQUIRE(tx2_native_publish(b, 1000, current) == 0);
+		REQUIRE(if_getlinkstate(first) == LINK_STATE_UP);
+		break;
+	case 4:
+		REQUIRE(st.admin && st.link && st.enabled && st.rx == 0);
+		REQUIRE(vlan_reply() == 0);
+		REQUIRE(tx2_native_epoch(b, &st) == current && st.rx == 1 && st.link);
+		REQUIRE(tx2_native_stop(b) == 0);
+		REQUIRE(tx2_native_detach(b) == EBUSY && b->state != NULL);
+		break;
+	case 5:
+		REQUIRE(st.stopped && !st.enabled && !st.admin && !st.link && !st.queued);
+		REQUIRE(!(if_getdrvflags(first) & IFF_DRV_RUNNING));
+		REQUIRE(tx2_native_publish(b, 1000, current) == ENETDOWN);
+		REQUIRE(blocked(first, 0) == 0);
+		break;
+	default:
+		return (EINVAL);
+	}
+	return (isolated(second));
+}
+
+static int
+run_step(int step)
+{
+	if_t first, second;
+	int error;
+
+	if (step == 6) {
+		REQUIRE(tx2_native_detach(&ports[1]) == 0 && ports[1].state == NULL);
+		REQUIRE(tx2_native_detach(&ports[0]) == 0 && ports[0].state == NULL);
+		return (0);
+	}
+	first = ifunit_ref("oxp0");
+	second = ifunit_ref("oxp1");
+	error = first && second ? exercise(step, first, second) : ENXIO;
+	if (first)
+		if_rele(first);
+	if (second)
+		if_rele(second);
+	return (error);
+}
+
+static int
+guest_step(SYSCTL_HANDLER_ARGS)
+{
+	int error, step = 0;
+
+	error = sysctl_handle_int(oidp, &step, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	sx_xlock(&guest_lock);
+	if (!ready || step <= 0 || step > 6 || (unsigned)step != completed + 1)
+		error = EINVAL;
+	else if ((error = run_step(step)) == 0)
+		completed++;
+	else
+		ready = false;
+	sx_xunlock(&guest_lock);
+	return (error);
+}
+
+SYSCTL_PROC(_debug, OID_AUTO, tx2_guest_pair, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE,
+    NULL, 0, guest_step, "I", "Offline two-port guest test step");
+
+static int
+guest_event(module_t mod __unused, int event, void *arg __unused)
+{
+	int error;
+
+	switch (event) {
+	case MOD_LOAD:
+		error = guest_check();
+		if (error != 0)
+			return (error);
+		error = attach_pair();
+		ready = error == 0;
+		/* Even a partial attach can expose callbacks. Leave the code
+		 * resident on failure and discard the whole guest.
+		 */
+		if (error && (ports[0].state || ports[1].state || duplicate.state))
+			return (0);
+		return (error);
+	case MOD_QUIESCE:
+	case MOD_UNLOAD:
+		return (completed == 6 ? 0 : EBUSY);
+	case MOD_SHUTDOWN:
+		return (0);
+	default:
+		return (EOPNOTSUPP);
+	}
+}
+
+static moduledata_t guest_module = { "tx2_guest_pair", guest_event, NULL };
+DECLARE_MODULE(tx2_guest_pair, guest_module, SI_SUB_DRIVERS, SI_ORDER_ANY);
+MODULE_VERSION(tx2_guest_pair, 1);
