@@ -209,6 +209,24 @@ test_frame(uint8_t *buf)
 }
 
 static void
+test_backlog(uint8_t *buf)
+{
+	/* Largest permitted late interval, near the hardware count limit. */
+	uint64_t clean = 0xefffeff8;
+	struct tx2_recycle s = stopped(clean, clean, clean + 3071, clean + 3071);
+	struct tx2_park_report m;
+
+	for (unsigned i = 0; i < 3071; i++)
+		frame(buf + ((4088 + i) % 4096) * 2048, &fiber, 0x0800, 60);
+	assert(!tx2_park_memory(&s, Q, buf, BYTES, &fiber, peer, &m));
+	assert(m.packets == 3071 && m.ip4 == 3071 && m.empty == 1025 && m.last_slot == 3062);
+	buf[3062 * 2048 + 1602] = 1;
+	assert(tx2_park_memory(&s, Q, buf, BYTES, &fiber, peer, &m) == EPROTO);
+	assert(m.packets == 3070 && m.last_slot == 3062 && !m.last_tail_ok);
+	memset(buf, 0, BYTES);
+}
+
+static void
 test_empty(uint8_t *buf)
 {
 	struct tx2_recycle s = stopped(LAP - 1, LAP, LAP, LAP + 16);
@@ -248,6 +266,7 @@ main(void)
 	test_counts();
 	test_wrap(raw + 1);
 	test_frame(raw + 1);
+	test_backlog(raw + 1);
 	test_empty(raw + 1);
 	free(raw);
 	return (0);
