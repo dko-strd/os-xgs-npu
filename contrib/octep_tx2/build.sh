@@ -9,7 +9,7 @@
 # Lab builds only. Use the result of contrib/npuep/fetch-sources.sh.
 set -eu
 cd "$(dirname "$0")"
-unset TX2_PF_DRIVER TX2_OFFER_TEST TX2_REPLY_TEST TX2_NWA_TEST TX2_ATTRS_TEST TX2_CHECK_TEST TX2_LAYOUT_TEST TX2_BUFFERS_TEST TX2_SERVICE_TEST
+unset TX2_PF_DRIVER TX2_OFFER_TEST TX2_REPLY_TEST TX2_NWA_TEST TX2_ATTRS_TEST TX2_CHECK_TEST TX2_LAYOUT_TEST TX2_BUFFERS_TEST TX2_SERVICE_TEST TX2_CALLS_TEST
 case "$#:${1-}" in
     0:) module=octep_tx2.ko ;;
     1:pf) module=octep_tx2_pf.ko; export TX2_PF_DRIVER=1 ;;
@@ -21,7 +21,8 @@ case "$#:${1-}" in
     1:layout) module=octep_tx2_layout.ko; export TX2_LAYOUT_TEST=1 ;;
     1:buffers) module=octep_tx2_buffers.ko; export TX2_BUFFERS_TEST=1 ;;
     1:service) module=octep_tx2_service.ko; export TX2_SERVICE_TEST=1 ;;
-    *) echo "usage: sh build.sh [pf|offer|reply|nwa|attrs|check|layout|buffers|service]" >&2; exit 64 ;;
+    1:calls) module=octep_tx2_calls.ko; export TX2_CALLS_TEST=1 ;;
+    *) echo "usage: sh build.sh [pf|offer|reply|nwa|attrs|check|layout|buffers|service|calls]" >&2; exit 64 ;;
 esac
 : "${SYSDIR:?set SYSDIR to the matching OPNsense sys directory}"
 kernel=$(uname -v)
