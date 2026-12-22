@@ -35,6 +35,10 @@ struct tx2_native_private {
 	struct tx2_native_status status;
 	unsigned head, generation;
 	struct tx2_native_frame fifo[TX2_NATIVE_DEPTH];
+#ifdef TX2_VLAN
+	/* Retain identities, never borrowed ifnet pointers. */
+	struct { int index, generation; } endpoint[TX2_NATIVE_DEPTH];
+#endif
 };
 
 static void
@@ -102,6 +106,10 @@ tx2_native_send(void *arg, const struct tx2_frame_port *port, const uint8_t *fra
 {
 	struct tx2_native_private *p = arg;
 	struct tx2_native_frame *slot;
+#ifdef TX2_VLAN
+	if_t endpoint = NULL;
+#endif
+	unsigned tail;
 	int error;
 
 	mtx_lock(&p->lock);
@@ -111,11 +119,20 @@ tx2_native_send(void *arg, const struct tx2_frame_port *port, const uint8_t *fra
 			error = ENETDOWN;
 		else if (!tx2_frame_data(frame, n) || !tx2_native_same(p, port, frame + 6))
 			error = EPERM;
+#ifdef TX2_VLAN
+		else if ((endpoint = tx2_ifnet_endpoint(p->ifp, p->mac, frame)) == NULL)
+			error = EACCES;
+#endif
 		else if (p->status.queued == TX2_NATIVE_DEPTH)
 			error = ENOBUFS;
 	}
 	if (error == 0) {
-		slot = &p->fifo[(p->head + p->status.queued) % TX2_NATIVE_DEPTH];
+		tail = (p->head + p->status.queued) % TX2_NATIVE_DEPTH;
+		slot = &p->fifo[tail];
+#ifdef TX2_VLAN
+		p->endpoint[tail].index = if_getindex(endpoint);
+		p->endpoint[tail].generation = if_getidxgen(endpoint);
+#endif
 		slot->port = p->measured;
 		slot->length = n;
 		memcpy(slot->frame, frame, n);
@@ -299,7 +316,10 @@ tx2_native_active(struct tx2_native_private *p)
 	    if_getlinkstate(p->ifp) != LINK_STATE_UP ||
 	    (if_getflags(p->ifp) & (IFF_UP | IFF_DYING | IFF_PROMISC | IFF_PPROMISC |
 	    IFF_MONITOR | IFF_ALLMULTI | IFF_PALLMULTI)) != IFF_UP ||
-	    if_vlantrunkinuse(p->ifp) || if_getmtu(p->ifp) != 1500 ||
+#ifndef TX2_VLAN
+	    if_vlantrunkinuse(p->ifp) ||
+#endif
+	    if_getmtu(p->ifp) != 1500 ||
 	    if_getsoftc(p->ifp) != p->port || memcmp(if_getlladdr(p->ifp), p->mac, 6) != 0) {
 		tx2_native_flush(p);
 		return (ENETDOWN);
@@ -334,6 +354,10 @@ tx2_native_take(struct tx2_native *b, struct tx2_native_frame *out)
 {
 	struct tx2_native_private *p;
 	struct tx2_native_frame *slot;
+#ifdef TX2_VLAN
+	struct epoch_tracker et;
+	if_t endpoint;
+#endif
 	int error;
 
 	if (b == NULL || (p = b->state) == NULL || out == NULL)
@@ -345,9 +369,21 @@ tx2_native_take(struct tx2_native *b, struct tx2_native_frame *out)
 		error = EAGAIN;
 	if (error == 0) {
 		slot = &p->fifo[p->head];
-		out->port = slot->port;
-		out->length = slot->length;
-		memcpy(out->frame, slot->frame, slot->length);
+#ifdef TX2_VLAN
+		NET_EPOCH_ENTER(et);
+		endpoint = tx2_ifnet_endpoint(p->ifp, p->mac, slot->frame);
+		if (endpoint == NULL || p->endpoint[p->head].index != if_getindex(endpoint) ||
+		    p->endpoint[p->head].generation != if_getidxgen(endpoint)) {
+			error = EACCES;
+			p->status.dropped++;
+		}
+		NET_EPOCH_EXIT(et);
+#endif
+		if (error == 0) {
+			out->port = slot->port;
+			out->length = slot->length;
+			memcpy(out->frame, slot->frame, slot->length);
+		}
 		p->head = (p->head + 1) % TX2_NATIVE_DEPTH;
 		p->status.queued--;
 	}

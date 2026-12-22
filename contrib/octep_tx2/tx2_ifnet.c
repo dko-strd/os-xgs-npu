@@ -27,6 +27,9 @@
 #include <net/if_types.h>
 #include <net/if_dl.h>
 #include <net/ethernet.h>
+#ifdef TX2_VLAN
+#include <net/if_vlan_var.h>
+#endif
 #include <net/route.h>
 #include <net/vnet.h>
 #include <netinet/in.h>
@@ -67,11 +70,49 @@ tx2_carrier(struct tx2_ifnet *p, unsigned mbps)
 static bool
 tx2_unsupported(if_t ifp)
 {
+#ifdef TX2_VLAN
+	if (if_gettype(ifp) == IFT_L2VLAN) {
+		if (if_vlantrunkinuse(ifp))
+			return (true);
+	} else if (if_gettype(ifp) != IFT_ETHER)
+		return (true);
+#else
+	if (if_gettype(ifp) != IFT_ETHER || if_vlantrunkinuse(ifp))
+		return (true);
+#endif
 	return ((if_getflags(ifp) &
 	    (IFF_PROMISC | IFF_PPROMISC | IFF_MONITOR | IFF_ALLMULTI | IFF_PALLMULTI)) != 0 ||
-	    ifp->if_bridge != NULL || ifp->if_lagg != NULL || if_vlantrunkinuse(ifp) ||
-	    if_gettype(ifp) != IFT_ETHER || if_getmtu(ifp) != ETHERMTU);
+	    ifp->if_bridge != NULL || ifp->if_lagg != NULL || if_getmtu(ifp) != ETHERMTU);
 }
+
+#ifdef TX2_VLAN
+/*
+ * Static 802.1Q lab configuration only. VLAN_DEVAT uses the VID, not the
+ * configured TPID. Exclude 802.1ad children and live reconfiguration in
+ * the owner. Never keep a borrowed child pointer across an epoch.
+ */
+if_t
+tx2_ifnet_endpoint(if_t parent, const uint8_t *mac, const uint8_t *frame)
+{
+	if_t child;
+	uint16_t vid;
+
+	NET_EPOCH_ASSERT();
+	if (if_gettype(parent) != IFT_ETHER || tx2_unsupported(parent))
+		return (NULL);
+	if (!tx2_frame_tag_bytes(frame))
+		return (parent);
+	vid = ((frame[14] & 15U) << 8) | frame[15];
+	child = VLAN_DEVAT(parent, vid);
+	if (child == NULL || if_gettype(child) != IFT_L2VLAN ||
+	    child->if_vnet != parent->if_vnet || tx2_unsupported(child) ||
+	    (if_getflags(child) & (IFF_UP | IFF_DYING)) != IFF_UP ||
+	    !(if_getdrvflags(child) & IFF_DRV_RUNNING) || if_getaddrlen(child) != ETHER_ADDR_LEN ||
+	    if_getlladdr(child) == NULL || memcmp(if_getlladdr(child), mac, ETHER_ADDR_LEN) != 0)
+		return (NULL);
+	return (child);
+}
+#endif
 
 /* FreeBSD can change flags and the link address outside the driver ioctl. */
 static int
@@ -249,6 +290,12 @@ tx2_transmit(if_t ifp, struct mbuf *m)
 		error = EACCES;
 		goto unlock;
 	}
+#ifdef TX2_VLAN
+	if (tx2_ifnet_endpoint(ifp, p->mac, p->frame) == NULL) {
+		error = EACCES;
+		goto unlock;
+	}
+#endif
 	error = p->ops.send(p->arg, &p->port, p->frame, wire);
 	if (error == 0) {
 		ETHER_BPF_MTAP(ifp, m);
@@ -277,15 +324,20 @@ static bool
 tx2_accept(struct tx2_ifnet *p, const uint8_t *frame)
 {
 	const uint8_t *src = frame + ETHER_ADDR_LEN;
+	if_t endpoint = p->ifp;
 
+#ifdef TX2_VLAN
+	endpoint = tx2_ifnet_endpoint(p->ifp, p->mac, frame);
+	if (endpoint == NULL)
+		return (false);
+#endif
 	if (!tx2_unicast(src) || memcmp(src, p->mac, ETHER_ADDR_LEN) == 0)
 		return (false);
 	if (memcmp(frame, p->mac, ETHER_ADDR_LEN) == 0 || ETHER_IS_BROADCAST(frame))
 		return (true);
-	/* IPv6 multicast maps the low 32 bits of the destination to 33:33. */
-	return (ETHER_IS_IPV6_MULTICAST(frame) && frame[12] == 0x86 && frame[13] == 0xdd &&
-	    (frame[14] >> 4) == 6 && frame[38] == 0xff && memcmp(frame + 2, frame + 50, 4) == 0 &&
-	    if_foreach_llmaddr(p->ifp, tx2_match_group, __DECONST(void *, frame)) != 0);
+	/* A trunk contains the union of its children's memberships. */
+	return (!if_vlantrunkinuse(endpoint) && tx2_frame_ipv6_multicast(frame) &&
+	    if_foreach_llmaddr(endpoint, tx2_match_group, __DECONST(void *, frame)) != 0);
 }
 
 int
@@ -406,8 +458,12 @@ tx2_ifnet_attach(struct tx2_ifnet **out, const struct tx2_port_bindings *binding
 	if_setioctlfn(ifp, tx2_ioctl);
 	if_settransmitfn(ifp, tx2_transmit);
 	if_setqflushfn(ifp, tx2_qflush);
+#ifdef TX2_VLAN
+	if_setcapabilities(ifp, IFCAP_LINKSTATE | IFCAP_VLAN_MTU);
+#else
 	if_setcapabilities(ifp, IFCAP_LINKSTATE);
-	if_setcapenable(ifp, IFCAP_LINKSTATE);
+#endif
+	if_setcapenable(ifp, if_getcapabilities(ifp));
 	if_sethwassist(ifp, 0);
 	ether_ifattach(ifp, p->mac);
 	mtx_lock(&p->lock);
@@ -430,6 +486,12 @@ tx2_ifnet_detach(struct tx2_ifnet **handle)
 	if (handle == NULL || (p = *handle) == NULL)
 		return (EINVAL);
 	mtx_lock(&p->lock);
+#ifdef TX2_VLAN
+	if (if_vlantrunkinuse(p->ifp)) {
+		mtx_unlock(&p->lock);
+		return (EBUSY);
+	}
+#endif
 	p->closing = true;
 	error = tx2_stop(p);
 	if (error == 0 && p->ioctls != 0)

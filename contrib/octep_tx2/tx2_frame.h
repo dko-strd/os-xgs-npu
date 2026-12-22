@@ -21,7 +21,18 @@
 
 #define TX2_FRAME_PORTS         12
 #define TX2_FRAME_MIN           60      /* Padded Ethernet, excluding FCS. */
-#define TX2_FRAME_MAX           1514    /* MTU 1500, no VLAN or jumbo frames. */
+#define TX2_FRAME_UNTAGGED      1514    /* MTU 1500, excluding FCS. */
+#ifdef TX2_VLAN
+/* Use the same build flag for all users of the native FIFO and TX images. */
+#define TX2_FRAME_MAX           (TX2_FRAME_UNTAGGED + 4)
+#ifdef _KERNEL
+/* Returns a borrowed interface for a validated frame under NET_EPOCH. */
+struct ifnet;
+struct ifnet *tx2_ifnet_endpoint(struct ifnet *, const uint8_t *, const uint8_t *);
+#endif
+#else
+#define TX2_FRAME_MAX           TX2_FRAME_UNTAGGED
+#endif
 #define TX2_FRAME_PRIVATE       (2 + 64)
 #define TX2_FRAME_RX_PREFIX     (8 + 8 + TX2_FRAME_PRIVATE)
 /* SDK octeon_config.h:63,117, CN93XX_OQ_BUF_SIZE under CONFIG_PPORT. */
@@ -84,9 +95,22 @@ tx2_frame_ports_valid(const struct tx2_frame_port *ports, size_t count)
 	return (1);
 }
 
+/* Only call on a complete Ethernet frame of at least TX2_FRAME_MIN bytes. */
+static inline unsigned
+tx2_frame_tag_bytes(const uint8_t *frame)
+{
+#ifdef TX2_VLAN
+	return (frame[12] == 0x81 && frame[13] == 0 ? 4 : 0);
+#else
+	(void)frame;
+	return (0);
+#endif
+}
+
 /*
- * Restrict this profile to untagged IPv4, ARP and IPv6. In particular
- * the control EtherType at worker_ordered 0x87ee44-58 cannot pass.
+ * IPv4, ARP and IPv6 only, including after an optional single 802.1Q
+ * header. VID 0 (priority only) and 4095 are reserved. The ifnet owner
+ * must independently verify a configured child before RX or TX.
  */
 static inline int
 tx2_frame_data(const uint8_t *frame, size_t length)
@@ -95,8 +119,31 @@ tx2_frame_data(const uint8_t *frame, size_t length)
 
 	if (frame == NULL || length < TX2_FRAME_MIN || length > TX2_FRAME_MAX)
 		return (0);
+	if (tx2_frame_tag_bytes(frame)) {
+		unsigned vid = ((frame[14] & 15U) << 8) | frame[15];
+
+		if (vid == 0 || vid == 4095)
+			return (0);
+		frame += 4;
+	} else if (length > TX2_FRAME_UNTAGGED)
+		return (0);
 	type = ((unsigned)frame[12] << 8) | frame[13];
 	return (type == 0x0800 || type == 0x0806 || type == 0x86dd);
+}
+
+/* After tx2_frame_data(), both layouts contain the entire IPv6 header. */
+static inline int
+tx2_frame_ipv6_multicast(const uint8_t *frame)
+{
+	const uint8_t *type = frame + 12 + tx2_frame_tag_bytes(frame);
+
+	if (frame[0] != 0x33 || frame[1] != 0x33 || type[0] != 0x86 || type[1] != 0xdd ||
+	    (type[2] >> 4) != 6 || type[26] != 0xff)
+		return (0);
+	for (unsigned i = 0; i < 4; i++)
+		if (frame[2 + i] != type[38 + i])
+			return (0);
+	return (1);
 }
 
 /*

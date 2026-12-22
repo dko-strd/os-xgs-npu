@@ -62,8 +62,7 @@ tx2_linear_check(const struct tx2_linear *out, const struct tx2_ring_iovas *map,
 	if (!(frame[0] & 1) || tx2_send_equal(frame, broadcast, 6))
 		return (0);
 	/* Match tx2_ifnet.c's IPv6 multicast mapping. TX needs no RX membership. */
-	if (frame[0] == 0x33 && frame[1] == 0x33 && frame[12] == 0x86 && frame[13] == 0xdd &&
-	    (frame[14] >> 4) == 6 && frame[38] == 0xff && tx2_send_equal(frame + 2, frame + 50, 4))
+	if (tx2_frame_ipv6_multicast(frame))
 		return (0);
 	return (EACCES);
 }
