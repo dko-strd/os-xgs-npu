@@ -4,8 +4,10 @@
 On 2026-12-22 FreeBSD and an isolated peer exchanged TCP and UDP
 application data over IPv4 and IPv6 through one copper jack. A short
 [Port1 session](#port1-traffic-on-2026-12-22) also exercised local PF
-filtering. IPv6 worked after FreeBSD initiated neighbor discovery.
-The peer could not discover FreeBSD from an empty neighbor cache.
+filtering. [Subsequent tests](#solicited-node-multicast-and-payload-checks)
+verified cold IPv6 discovery from the peer and byte-checked TCP
+transfers of 256 KiB in both directions. The scope of the switch
+multicast filter still needs investigation.
 
 On 2026-12-22 an isolated Linux peer received a 60-byte ARP reply from
 FreeBSD `oxp0` over the physical Port1 jack at 1 Gbit/s full duplex.
@@ -54,13 +56,13 @@ reuses an existing `sys` directory without checking its contents.
     NONET=1 SRCPOOL="$PWD" DST="$DST" sh contrib/npuep/fetch-sources.sh
     mkdir -m 700 build-tx2
     for name in sdp map frame nwa ports offer reply discover attrs queue rings lif rpc flight \
-        link open link-state storage run send duplex linear cursor; do
+        link open link-state storage run send duplex linear cursor filter; do
         cc -std=c11 -O2 -Wall -Wextra -Werror "tools/test-tx2-$name.c" -o "build-tx2/test-$name"
         "./build-tx2/test-$name"
     done
     nm -D /boot/kernel/kernel > build-tx2/exports
     for name in offer reply nwa attrs check layout buffers service calls link binding program \
-        trial cycle; do
+        trial cycle filter; do
         SYSDIR="$DST/sys" sh contrib/octep_tx2/build.sh "$name"
         m="contrib/octep_tx2/octep_tx2_$name.ko"
         uname -v | cmp - "$m.kernel"
@@ -487,6 +489,63 @@ The final audit validated all 155 completed slots, comprising four ARP,
 while down. There were zero FIFO drops and no extra completions for
 the missing solicitations. See the [multicast evidence](../families/octeon-tx2.md#port1-traffic-and-ipv6-multicast-on-2026-12-22).
 
+## Solicited-node multicast and payload checks
+
+On the same isolated Port1 link, the
+[filter companion](../../contrib/octep_tx2/octep_tx2_filter.c) at
+`4d48178b` checked a stopped session after address removal and
+`.p1_release`. Each new window required fresh confirmation of target
+multicast IDLE and drop state followed by `.p1_audit`. The NetAgent
+companion rechecked all twelve port states and the selected port's
+speed and duplex before each filter change. The firmware reported
+14 multicast slots and 17 total slots on Port1.
+
+1. With only Port1 linked at 1000 Mbit/s full duplex, `.p1_join=1`
+   sent SET `0x49` for the solicited-node group of `2001:db8:1::1`.
+   The eight-byte reply had marker `0x14` and return code zero. The
+   host returned ownership once. No ALLMULTI or PROMISC request was sent.
+2. Start the bounded session as above. Enable IPv6 on `oxp0` and assign
+   the lab address with a /64 prefix. Wait for address validation. With
+   the isolated peer's neighbor entry removed, capture its outgoing
+   solicitation and the incoming advertisement. One of each appeared.
+   Repeat with a fresh peer entry before each pair of 1452-byte IPv6
+   echo payloads. All five attempts ended in REACHABLE and returned
+   both replies.
+3. Add a temporary local IPv6 alias with a different solicited-node
+   group. It too was reachable from an empty cache. Remove the alias.
+   Three solicitations for a third, unconfigured address produced no
+   reply, three additional interface input drops and no increase in the
+   stack's received frame count.
+4. After stopping the session and verifying the next audit,
+   `.p1_leave=1` sent SET `0x4a` with the same group. Its ACK and
+   release matched the add. In a third window cold discovery still
+   worked twice. The negative control again produced three host drops.
+   The host must enforce group membership independently of the switch.
+
+The second window also exercised larger payloads. The peer listener
+was restricted to the isolated link and verified the expected source
+and data before sending the bytes back in reverse order. The sender
+checked every returned byte. Each TCP transfer used 256 KiB of the
+repeating byte sequence 0 through 255. UDP used one prefix of that
+sequence per test, 1472 bytes for IPv4 and 1452 bytes for IPv6.
+All four exchanges succeeded. A separate IPv4 run with 1400-byte
+payloads, DF and 5 ms spacing returned 400/400 echoes.
+
+A temporary local PF rule matching incoming IPv6 echo requests on
+`oxp0` counted four packets and 416 bytes. IPv6 returned 0/4 while
+IPv4 returned 4/4. Restoring the original disabled PF and empty rule
+set restored IPv6 to 4/4. This experiment used the FreeBSD kernel
+in single-user mode. It did not apply an OPNsense configuration.
+
+| Window | Delivered to stack | Software drops | IQ0 posted and retired | Final IN_PKT_CNT |
+|---|---:|---:|---:|---|
+| After add | 1114 | 3 | 1013 | `0x40449b` |
+| After delete | 12 | 3 | 19 | `0x4044ae` |
+
+Both runs reported zero FIFO drops, all 16 OQs stopped, IDLE, drain
+and busdma synchronization. The PCI command returned to `0x0002`.
+The post-add audit accounted for 1117 slots including all three drops.
+
 ## Stop conditions
 
 The claim consumes its opportunity before the store and blocks further
@@ -506,7 +565,7 @@ cannot establish that every posted write has arrived. Keep all DMA pages
 and mappings pinned even after bus mastering is off. No release after
 device DMA has been validated.
 
-Physical tests still need cold IPv6 discovery from the peer, measured
-bindings on the other eleven jacks including all four SFP+ ports,
+Physical tests still need measured bindings on the other eleven jacks
+including all four SFP+ ports, repeatability after a fresh target boot,
 VLAN handling, routing, isolation, OPNsense firewall enforcement,
 reboot persistence and sustained traffic.

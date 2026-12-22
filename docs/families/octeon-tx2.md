@@ -5,7 +5,7 @@
     driver     octep_tx2_offer and companions (lab only)
     platforms  xgs1ul, xgs1ul_4x80, xgs2u, xgs2ub
     hardware   XGS 4500r1 under SFOS and OPNsense 26.7
-    state      Port1 IPv4 and IPv6 TCP/UDP, cold peer IPv6 discovery pending
+    state      Port1 ARP, IPv6 neighbor discovery, TCP/UDP and local PF verified in bounded sessions
 
 ## XGS 4500r1 under SFOS
 
@@ -947,12 +947,30 @@ describes the SoC agent's separate application mailbox in
 observations are recorded. The inspected package did not include the
 external switch implementation of `/usr/marvell/NetAgent`.
 
-At this checkpoint the FreeBSD host had sent no multicast SET. Neither
-the DPDK patch nor a successful command proves forwarding through the
-external switch. A follow-up test needs the exact solicited-node group
-on the measured tag, independent peer capture, a matching RX slot and
-a neighbor advertisement with the peer cache initially empty. Keep
-the per-port tag and membership checks in place throughout.
+### Receiving neighbor solicitations on Port1
+
+The [next two sessions](../octeontx/tx2-lab.md#solicited-node-multicast-and-payload-checks)
+used one MC_ADD followed by its corresponding MC_DELETE on the measured
+tag. Cold peer discovery worked after the add. It also worked for
+another local address with a different group, and continued after the
+delete. The commands alone do not establish which component changed its
+filter or how to reverse it. Three requests for an unjoined group
+reached the host in each session. The interface discarded them.
+Keep the per-port tag, destination and membership checks enabled.
+
+The target advertised these cached limits in the original SWITCH_INIT.
+The internal tag and SFP+ record are included for comparison. Their
+control-plane values do not prove packet delivery.
+
+| Tag | Unicast | Multicast | Total | Valid / configured features |
+|---|---:|---:|---:|---|
+| `0x8446` | 2 | 14 | 17 | `0x3 / 0` |
+| `0x2` | 65535 | 7 | 8 | `0x3 / 0x3` |
+| `0x6` | 0 | 0 | 0 | `0x3 / 0` |
+
+Do not treat 65535 as usable capacity. The SoC agent in Build 576
+calculates the unicast field before updating the total MAC field
+(`soc_agent_octeon.c`, lines 981–987).
 
 ## What is known without the hardware
 
