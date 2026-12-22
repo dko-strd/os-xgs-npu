@@ -19,7 +19,7 @@
  * inspection the operator checks it on the target, as well as drop state
  * for all 16 queues and physical isolation. Check local IDLE afterwards.
  */
-static int
+static inline int
 tx2_cycle_inspect(struct tx2_softc *sc, struct tx2_cycle *c)
 {
 	struct tx2_rest snapshot;

@@ -204,7 +204,7 @@ tx2_cycle_post(struct tx2_softc *sc, struct tx2_cycle *c,
 	return (0);
 }
 
-static int
+static inline int
 tx2_cycle_service(struct tx2_softc *sc, struct tx2_cycle *c,
     const struct tx2_frame_port *port, const uint8_t mac[6], unsigned speed)
 {
@@ -247,7 +247,7 @@ tx2_cycle_service(struct tx2_softc *sc, struct tx2_cycle *c,
  * post or completion check failed. The PCI command step is independent.
  */
 static int
-tx2_cycle_stop(struct tx2_softc *sc, struct tx2_cycle *c)
+tx2_cycle_quiesce(struct tx2_softc *sc, struct tx2_cycle *c)
 {
 	struct tx2_datapath *dp = &c->dp;
 	struct tx2_run *r = &dp->rx;
@@ -268,6 +268,18 @@ tx2_cycle_stop(struct tx2_softc *sc, struct tx2_cycle *c)
 	r->drained = true;
 	if (error || r->credited != TX2_RINGS_COUNT || c->posts != c->completions || dp->tx_handed)
 		return (error ? error : EIO);
+	return (0);
+}
+
+static inline int
+tx2_cycle_stop(struct tx2_softc *sc, struct tx2_cycle *c)
+{
+	struct tx2_datapath *dp = &c->dp;
+	struct tx2_run *r = &dp->rx;
+	int error = tx2_cycle_quiesce(sc, c);
+
+	if (error || !r->master_attempted)
+		return (error);
 	if (tx2_rest_read_all(sc, &c->next, c->old.packet + c->posts, c->posts, true))
 		return (EIO);
 	for (unsigned q = 0; q < TX2_RINGS_COUNT; q++)

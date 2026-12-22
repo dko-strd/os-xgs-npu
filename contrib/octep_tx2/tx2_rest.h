@@ -61,11 +61,11 @@ tx2_rest_read(void *arg, unsigned reg, uint64_t *word)
 }
 
 /* No reset, clear or post here. Inspect every original queue pair, not
- * only the ring on which the earlier packet happened to arrive.
+ * only the ring on which the earlier packet happened to arrive. The
+ * caller must also compare each OQ doorbell with its grant history.
  */
 static int
-tx2_rest_read_all(struct tx2_softc *sc, struct tx2_rest *r, uint64_t packet,
-    uint32_t sent, bool granted)
+tx2_rest_counters(struct tx2_softc *sc, struct tx2_rest *r, uint64_t packet, uint32_t sent)
 {
 	struct tx2_rest_reader rd = { .sc = sc };
 	struct tx2_queue_state pair;
@@ -90,11 +90,24 @@ tx2_rest_read_all(struct tx2_softc *sc, struct tx2_rest *r, uint64_t packet,
 		}
 		r->count[q] = (uint32_t)pair.out.counts;
 		r->bell[q] = pair.out.dbell;
-		if (!tx2_cursor_count(pair.out.counts, r->count[q]) ||
-		    (granted ? !tx2_cursor_oq(r->bell[q], r->count[q]) : r->count[q] || r->bell[q]))
+		if (!tx2_cursor_count(pair.out.counts, r->count[q]))
 			return (EPROTO);
 	}
 	return (tx2_data_pkt(sc, packet));
+}
+
+static int
+tx2_rest_read_all(struct tx2_softc *sc, struct tx2_rest *r, uint64_t packet,
+    uint32_t sent, bool granted)
+{
+	int error = tx2_rest_counters(sc, r, packet, sent);
+
+	if (error)
+		return (error);
+	for (unsigned q = 0; q < TX2_RINGS_COUNT; q++)
+		if (granted ? !tx2_cursor_oq(r->bell[q], r->count[q]) : r->count[q] || r->bell[q])
+			return (EPROTO);
+	return (0);
 }
 
 /* The 22-bit timers in CNTS can advance across observations. */
@@ -109,7 +122,7 @@ tx2_rest_same(const struct tx2_rest *a, const struct tx2_rest *b)
 /* The only initial source of a live binding is the completed trial.
  * Retain its record, backing pages and one-way backend permanently.
  */
-static int
+static inline int
 tx2_rest_trial(struct tx2_softc *sc, const struct tx2_datapath *dp, struct tx2_rest *r)
 {
 	const struct tx2_duplex *d;
@@ -150,7 +163,7 @@ struct tx2_rest_memory {
 	unsigned packets, arp, ip4, ip6, last_q, last_len, last_tag_ok, last_header_ok;
 };
 
-static int
+static inline int
 tx2_rest_memory(struct tx2_softc *sc, const struct tx2_rest *r, const struct tx2_frame_port *port,
     const uint8_t peer[6], struct tx2_rest_memory *m)
 {

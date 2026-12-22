@@ -72,7 +72,7 @@ tx2_mb_check(void *arg)
 }
 
 /* Only the fixed request words, length and TURN are host owned. */
-static int
+static inline int
 tx2_mb_store(struct tx2_softc *sc, unsigned off, uint32_t value, uint32_t expected_turn)
 {
 	register_t flags;
@@ -102,7 +102,7 @@ tx2_mb_store(struct tx2_softc *sc, unsigned off, uint32_t value, uint32_t expect
 	return (valid ? 0 : EIO);
 }
 
-static int
+static inline int
 tx2_mb_wait(void *arg, uint32_t expected)
 {
 	struct tx2_softc *sc = arg;

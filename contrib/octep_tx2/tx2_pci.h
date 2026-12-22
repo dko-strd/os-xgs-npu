@@ -30,7 +30,7 @@ tx2_model(const char *key, const char *expected)
 	return (getenv_string(key, buf, sizeof(buf)) && strcmp(buf, expected) == 0);
 }
 
-static int
+static inline int
 tx2_bar(device_t dev, int number, rman_res_t size, rman_res_t *base)
 {
 	int rid = PCIR_BAR(number);

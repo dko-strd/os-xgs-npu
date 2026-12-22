@@ -96,7 +96,7 @@ tx2_command(struct tx2_softc *sc, bool master)
 	    pci_read_config(dev, sc->iov + PCIR_SRIOV_NUM_VFS, 2) == 0);
 }
 
-static bool
+static inline bool
 tx2_idle(struct tx2_softc *sc)
 {
 	return (tx2_command(sc, false));

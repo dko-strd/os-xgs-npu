@@ -80,7 +80,7 @@ tx2_stopped_pair(struct tx2_softc *sc)
 }
 
 /* Refresh the facility snapshot only on explicit request or preflight. */
-static int
+static inline int
 tx2_companion_scan(struct tx2_softc *sc)
 {
 	struct tx2_firmware next = { 0 };
