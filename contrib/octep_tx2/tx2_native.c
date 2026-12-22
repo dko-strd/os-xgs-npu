@@ -266,8 +266,8 @@ tx2_native_enable(struct tx2_native *b, sbintime_t deadline)
 	return (error);
 }
 
-int
-tx2_native_link(struct tx2_native *b, unsigned mbps)
+static int
+tx2_native_update(struct tx2_native *b, unsigned mbps, const unsigned *expected)
 {
 	struct tx2_native_private *p;
 	unsigned generation;
@@ -278,7 +278,7 @@ tx2_native_link(struct tx2_native *b, unsigned mbps)
 	mtx_lock(&p->lock);
 	error = tx2_native_guard(p);
 	generation = p->generation;
-	if (error == 0 && !p->status.admin)
+	if (error == 0 && (!p->status.admin || (mbps && expected && generation != *expected)))
 		error = mbps ? EINPROGRESS : ENETDOWN;
 	if (!mbps || error != 0)
 		tx2_native_flush(p);
@@ -300,6 +300,20 @@ tx2_native_link(struct tx2_native *b, unsigned mbps)
 		(void)tx2_ifnet_link(p->port, false, 0);
 	return (error);
 }
+
+int
+tx2_native_link(struct tx2_native *b, unsigned mbps)
+{
+	return (tx2_native_update(b, mbps, NULL));
+}
+
+#ifdef TX2_RUNNING_GET
+int
+tx2_native_publish(struct tx2_native *b, unsigned mbps, unsigned generation)
+{
+	return (tx2_native_update(b, mbps, &generation));
+}
+#endif
 
 /* Both directions require carrier from this admin generation. */
 static int
@@ -447,3 +461,20 @@ tx2_native_status(struct tx2_native *b, struct tx2_native_status *out)
 	*out = p->status;
 	mtx_unlock(&p->lock);
 }
+
+#ifdef TX2_RUNNING_GET
+/* Return the admin generation and flags from a single locked snapshot. */
+unsigned
+tx2_native_epoch(struct tx2_native *b, struct tx2_native_status *out)
+{
+	struct tx2_native_private *p = b->state;
+	unsigned generation;
+
+	mtx_lock(&p->lock);
+	(void)tx2_native_guard(p);
+	*out = p->status;
+	generation = p->generation;
+	mtx_unlock(&p->lock);
+	return (generation);
+}
+#endif

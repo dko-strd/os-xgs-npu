@@ -12,7 +12,12 @@
 
 #include "tx2_ports.h"
 
-#ifdef TX2_VLAN
+#if defined(TX2_RUNNING_GET)
+#define tx2_ifnet_attach	tx2_lan_ifnet_attach
+#define tx2_ifnet_link		tx2_lan_ifnet_link
+#define tx2_ifnet_rx		tx2_lan_ifnet_rx
+#define tx2_ifnet_detach	tx2_lan_ifnet_detach
+#elif defined(TX2_VLAN)
 /* The untagged Port1 experiment can still be pinned on this boot. */
 #define tx2_ifnet_attach	tx2_vlan_ifnet_attach
 #define tx2_ifnet_link		tx2_vlan_ifnet_link

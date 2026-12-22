@@ -12,7 +12,17 @@
 
 #include "tx2_ifnet.h"
 
-#ifdef TX2_VLAN
+#if defined(TX2_RUNNING_GET)
+/* Keep the admin-generation callbacks in the same resident module. */
+#define tx2_native_attach	tx2_lan_native_attach
+#define tx2_native_enable	tx2_lan_native_enable
+#define tx2_native_link		tx2_lan_native_link
+#define tx2_native_rx		tx2_lan_native_rx
+#define tx2_native_take		tx2_lan_native_take
+#define tx2_native_stop		tx2_lan_native_stop
+#define tx2_native_detach	tx2_lan_native_detach
+#define tx2_native_status	tx2_lan_native_status
+#elif defined(TX2_VLAN)
 /* Do not resolve a 1518-byte FIFO operation to a pinned 1514-byte KLD. */
 #define tx2_native_attach	tx2_vlan_native_attach
 #define tx2_native_enable	tx2_vlan_native_enable
@@ -69,5 +79,9 @@ int tx2_native_take(struct tx2_native *, struct tx2_native_frame *);
 int tx2_native_stop(struct tx2_native *);
 int tx2_native_detach(struct tx2_native *);
 void tx2_native_status(struct tx2_native *, struct tx2_native_status *);
+#ifdef TX2_RUNNING_GET
+unsigned tx2_native_epoch(struct tx2_native *, struct tx2_native_status *);
+int tx2_native_publish(struct tx2_native *, unsigned, unsigned);
+#endif
 
 #endif

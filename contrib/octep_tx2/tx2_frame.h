@@ -27,6 +27,9 @@
 #define TX2_FRAME_MAX           (TX2_FRAME_UNTAGGED + 4)
 #ifdef _KERNEL
 /* Returns a borrowed interface for a validated frame under NET_EPOCH. */
+#ifdef TX2_RUNNING_GET
+#define tx2_ifnet_endpoint	tx2_lan_ifnet_endpoint
+#endif
 struct ifnet;
 struct ifnet *tx2_ifnet_endpoint(struct ifnet *, const uint8_t *, const uint8_t *);
 #endif
