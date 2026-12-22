@@ -113,11 +113,26 @@ tx2_storage_guard(struct tx2_softc *sc)
 	return (0);
 }
 
-/*
- * The RPC transport permits new commands only with the single RPC page.
- * Here the arena has already grown. Compare the completed LO state with
- * a fresh read-only snapshot, without reopening or modifying that channel.
+/* Keep the original five RPCs as the immutable Port1 proof. Only a
+ * multi-port owner may supply the checked continuation, under the same
+ * exclusive lock. This pointer is private to the calling translation unit.
  */
+#ifdef TX2_MULTI_PORT
+#include "tx2_rpc_lane.h"
+static const struct tx2_rpc_lane *tx2_active_lane;
+#endif
+
+static inline unsigned
+tx2_completed_calls(void)
+{
+#ifdef TX2_MULTI_PORT
+	if (tx2_active_lane != NULL)
+		return (tx2_active_lane->bank.completed);
+#endif
+	return (5);
+}
+
+/* Compare the complete committed state with a fresh read-only snapshot. */
 static inline int
 tx2_storage_rpc_at(struct tx2_softc *sc, uint64_t expected)
 {
@@ -125,10 +140,13 @@ tx2_storage_rpc_at(struct tx2_softc *sc, uint64_t expected)
 	const struct tx2_rpc *rpc = sc->lab.rpc;
 	const struct tx2_link_state *link = sc->lab.link;
 	struct tx2_lif_evidence proof;
+	unsigned completed = tx2_completed_calls();
 	uint64_t word;
 
 	if (tx2_storage_guard(sc) || !tx2_profile(sc) || tx2_data_pkt(sc, expected) ||
-	    t == NULL || !t->configured || t->mapped != 3 || t->stores != 18 || t->bells != 6 ||
+	    completed < 5 || completed > 1 + TX2_FRAME_PORTS * 4 ||
+	    t == NULL || !t->configured || t->mapped != 3 || t->stores != 3 + completed * 3 ||
+	    t->bells != 1 + completed ||
 	    rpc != &t->rpc || rpc->phase != TX2_RPC_FINISHED || rpc->completed != 5 ||
 	    rpc->cmd != TX2_LIF_PPORT || rpc->iface != tx2_lif_ids[0] || rpc->rc || rpc->reply_len ||
 	    rpc->iova != sc->lab.arena->region[TX2_BUF_RPC].iova ||
@@ -139,7 +157,7 @@ tx2_storage_rpc_at(struct tx2_softc *sc, uint64_t expected)
 	    proof.tag != rpc->plan.port.tag || memcmp(proof.mac, rpc->plan.port.mac, 6) ||
 	    memcmp(proof.mac, rpc->entry.mac, 6) || rpc->entry.mtu != TX2_LIF_MTU ||
 	    rpc->entry.flags != TX2_LIF_FLAGS || rpc->entry.df ||
-	    !tx2_rpc_matches(t->state, sizeof(t->state), 1, 5, 5) || tx2_transport_map(sc))
+	    !tx2_rpc_matches(t->state, sizeof(t->state), 1, completed, completed) || tx2_transport_map(sc))
 		return (EPROTO);
 	for (unsigned off = 0; off < sizeof(t->state); off += 8)
 		if (tx2_read(t->page, 1, off, 8, &word) || word != le64dec(t->state + off))

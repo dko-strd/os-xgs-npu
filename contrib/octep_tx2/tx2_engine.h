@@ -51,6 +51,7 @@ tx2_engine_guard(void *arg, bool master)
 	struct tx2_softc *sc = arg;
 	struct tx2_transport *t = sc->lab.transport;
 	struct tx2_datapath *dp = sc->lab.dp;
+	unsigned completed = tx2_completed_calls();
 	uint64_t word;
 
 	sx_assert(&sc->lock, SA_XLOCKED);
@@ -65,8 +66,9 @@ tx2_engine_guard(void *arg, bool master)
 	    tx2_arena_owned(sc->dev, sc->lab.tag, sc->lab.arena) ||
 	    !tx2_ring_state(sc, TX2_RINGS_CTL) ||
 	    tx2_read(t->page, 1, 0, 8, &word) || word != le64dec(t->state) ||
-	    tx2_read(t->page, 1, TX2_RPC_POSTED, 8, &word) || word != 5 ||
-	    tx2_read(t->page, 1, TX2_RPC_DONE, 8, &word) || word != 5)
+	    completed < 5 || completed > 1 + TX2_FRAME_PORTS * 4 ||
+	    tx2_read(t->page, 1, TX2_RPC_POSTED, 8, &word) || word != completed ||
+	    tx2_read(t->page, 1, TX2_RPC_DONE, 8, &word) || word != completed)
 		return (EIO);
 	return (0);
 }
