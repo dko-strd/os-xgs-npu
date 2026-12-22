@@ -71,8 +71,10 @@ with the directory next to the checkout, use
 The first native run on 2026-12-22 flagged `memcpy` and `memset` as
 missing. On this exact kernel, `nm -D` lists both with type `i` and
 `readelf --dyn-syms` identifies global IFUNCs. The corrected wrapper
-verified and exported all 21 targets in a single KVM boot. A fixture
+verified and exported the initial 21 targets in a single KVM boot. A fixture
 with a local `t` symbol in place of a kernel export fails the check.
+The subsequent build at `87e79239` verified all 22 targets including
+`lan` and matched all source and exported artifact digests.
 The targets include mutually exclusive drivers and diagnostic modules.
 Never load the directory as a set.
 
@@ -80,7 +82,8 @@ Never load the directory as a set.
 
 The development host can run the [portable suite](../../tools/test-tx2-c.py)
 with `python3 tools/test-tx2-c.py --cc clang --sanitize`. Both GCC and
-Clang passed all 30 cases present at the first VLAN milestone.
+Clang passed all 32 cases at the end of the 2026-12-22 session.
+The Clang run included address and undefined behavior sanitizers.
 For manual checks inside the FreeBSD guest, start at the repository
 root with only the recorded source archive there
 and a fresh extraction directory. The [source helper](../../contrib/npuep/fetch-sources.sh)
@@ -99,7 +102,7 @@ reuses an existing `sys` directory without checking its contents.
     done
     nm -D /boot/kernel/kernel > build-tx2/exports
     for name in offer reply nwa attrs check layout buffers service calls link binding program \
-        trial cycle filter slots fabric net; do
+        trial cycle filter slots fabric net lan; do
         SYSDIR="$DST/sys" sh contrib/octep_tx2/build.sh "$name"
         m="contrib/octep_tx2/octep_tx2_$name.ko"
         uname -v | cmp - "$m.kernel"
@@ -159,6 +162,13 @@ Ethernet stack. They access no TX2 device or DMA queues.
   RST+ACK and a UDP datagram elicited ICMP port unreachable. These
   results cover neither application transfers nor physical isolation.
   The first physical ARP trial used the one-reply backend.
+* The [two-port guest](../../tools/tx2-ifnet-guest/README.md) passed
+  six steps on 2026-12-22. Two synthetic bindings created separate
+  interfaces. The stopped second interface rejected RX and TX even
+  after admin-up. The first rejected a stale carrier report after a
+  down/up cycle, replied to ARP on VID 100, rejected VID 101 and a
+  foreign jack tag, then refused detach while the VLAN existed. Both
+  interfaces and the guest module were removed successfully.
 
 ## Reproduce the isolated boot
 
@@ -666,6 +676,67 @@ This session had a 240-second upper bound and one cabled jack. It
 does not validate inter-jack isolation, 802.1ad, dynamic trunk changes,
 or OPNsense rule generation. The [guest test](../../contrib/octep_tx2/tests/vlan/README.md)
 describes the other restrictions, including untagged multicast on a trunk.
+
+## Handoff for the next physical session
+
+On 2026-12-22 the driver released the Port1 VLAN session and completed
+`.jack_prepare=2` with the direct peer still on Port1. Port2 accepted
+the three setup requests for MTU, MAC and admin-up. All three replies
+were acknowledged and released. The driver read back the MAC and
+recorded the initial link mask `0x1`. The cable stayed on Port1.
+The later `.jack_sense=2` therefore returned `ENOLINK`, with no fault.
+The reported speed of zero refers to the selected, empty Port2.
+
+The final cached state was `cable=1 pending=2 up=0x1 rpc=5 acked=0x1
+measured=1 pkt=0x40476c`. The PCI command remained `0x0002`. Only the
+closed `trial0` remained among the experimental interfaces. The PF and
+DMA mappings remain pinned for this boot. Port2 has **no confirmed
+packet tag, LIF binding or traffic result**. Its candidate tag is
+`0x8546` and the candidate LIF is 5.
+
+* On this same boot, verify the state above, the stopped queues and
+  the isolated peer. Do not repeat `.jack_take` or `.jack_prepare`.
+  Move only the direct cable to Port2. Require an independent
+  down/up event at the peer and `.jack_sense=2` reporting exactly
+  `up=0x2` with matching full-duplex speed. A speed mismatch stops
+  the experiment.
+* After that match, `.jack_moved` takes the observed peer speed in
+  Mbit/s. Recheck global idle, drops and errors before the one-shot
+  `.jack_bind=2`. Verify all four replies, including the first
+  eight-slot LO ring wrap, stopped DMA and `acked=0x3`. Require three
+  spaced, isolated ARP arrivals in `.net_learn=2` after a fresh
+  `.net_check=2`. Audit shutdown and the resulting two measured
+  bindings before trying a separate `.net_run=2` session.
+* On a different boot, rediscover the device, firmware state and
+  ownership from the beginning. No retained counter or successful
+  measurement licenses a replay of a write across boots.
+
+## Experimental ring reuse and carrier polling
+
+The [lan companion](../../contrib/octep_tx2/octep_tx2_lan.c) was
+built in KVM. It was **never loaded on the appliance** during this
+session. The physical VLAN results above used the earlier single
+grant. The new path permits one active, measured jack. Other measured
+interfaces remain stopped. Each active scan reads 12 NetAgent STATE
+attributes and the selected KSETTINGS. The mailbox request and
+receipt are writes. Each GET has a 50 ms budget. A full scan is
+required after each new admin generation.
+
+The [refill path](../../contrib/octep_tx2/tx2_refill.h) uses the
+existing coherent amd64 arena. It requires stable copies, validated
+ingress and cleared, synchronized slots before returning credits.
+The first isolated test must use `.lan_check` after the independent
+NCB checks, then `.lan_prove` for the same measured jack. Use the
+current session number for `.lan_go` after admin-up. Wait for phase 4,
+nonzero speed and at least one completed scan before sending any test
+burst. A first batch of at least 32 spent buffers on one queue ends
+the probe. Verify completions and all shutdown fields including BME
+off. Repeat the global idle and drop checks, remove VLANs and addresses,
+bring the interface down and supply that session number to `.lan_park`.
+Require a successful audit and `proven=1` before attempting a longer
+`.lan_run`. The total window is bounded to 240 seconds. Hardware
+validation of active GETs, credit return, ring wraps and restart after
+parking is outstanding.
 
 ## Stop conditions
 
