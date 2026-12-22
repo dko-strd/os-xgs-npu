@@ -136,8 +136,11 @@ tx2_cycle_retire(struct tx2_softc *sc, struct tx2_cycle *c)
 	return (ETIMEDOUT);
 }
 
+/* Caller proves eligibility of this IQ slot. The first-grant owner
+ * never wraps. The replenishing owner requires a fresh slot ticket.
+ */
 static int
-tx2_cycle_post(struct tx2_softc *sc, struct tx2_cycle *c,
+tx2_cycle_stage(struct tx2_softc *sc, struct tx2_cycle *c, unsigned slot,
     const struct tx2_frame_port *port, const uint8_t mac[6])
 {
 	const struct tx2_buffer *iq = &sc->lab.arena->region[TX2_BUF_IQ];
@@ -147,12 +150,10 @@ tx2_cycle_post(struct tx2_softc *sc, struct tx2_cycle *c,
 	struct tx2_linear *img = &c->image;
 	struct tx2_datapath *dp = &c->dp;
 	uint8_t *entry;
-	register_t flags;
-	bool valid;
 	int error;
 
 	if (sc->lab.dp != dp || !c->iq_enabled || dp->tx_handed || c->posts != c->completions ||
-	    c->posts >= TX2_CYCLE_TX_LIMIT || f->port.jack != port->jack || f->port.tag != port->tag ||
+	    slot != c->posts % TX2_IQ_DESCS || f->port.jack != port->jack || f->port.tag != port->tag ||
 	    iq->writable || tx->writable || iq->iova != map->iq || tx->iova != c->trial->duplex.evidence.iova ||
 	    iq->size != TX2_IQ_DESCS * TX2_IQ_INSTR_BYTES || tx->size != TX2_OQ_PAGE_BYTES ||
 	    tx2_engine_guard(sc, true))
@@ -162,7 +163,7 @@ tx2_cycle_post(struct tx2_softc *sc, struct tx2_cycle *c,
 	error = tx2_linear_prepare(img, map, tx->iova, port, mac, f->frame, f->length);
 	if (error)
 		return (error);
-	entry = (uint8_t *)iq->memory + c->posts * TX2_IQ_INSTR_BYTES;
+	entry = (uint8_t *)iq->memory + slot * TX2_IQ_INSTR_BYTES;
 	if (!tx2_storage_empty(entry, TX2_IQ_INSTR_BYTES))
 		return (EPROTO);
 	memcpy(tx->memory, img->payload, sizeof(img->payload));
@@ -175,10 +176,21 @@ tx2_cycle_post(struct tx2_softc *sc, struct tx2_cycle *c,
 	bus_dmamap_sync(iq->tag, iq->map, BUS_DMASYNC_PREWRITE);
 	dp->tx_handed = true;
 	atomic_thread_fence_seq_cst();
-	if (tx2_engine_guard(sc, true) || sbinuptime() >= c->until)
+	return (0);
+}
+
+static int
+tx2_cycle_kick(struct tx2_softc *sc, struct tx2_cycle *c)
+{
+	struct tx2_datapath *dp = &c->dp;
+	register_t flags;
+	bool valid;
+
+	if (sc->lab.dp != dp || !dp->tx_handed || c->posts != c->completions ||
+	    tx2_engine_guard(sc, true) || sbinuptime() >= c->until)
 		return (EIO);
 	flags = intr_disable();
-	valid = !atomic_load_acq_int(&c->halt) && tx2_engine_pair(sc, 0, true, true) &&
+	valid = !tx2_cycle_halted(c) && tx2_engine_pair(sc, 0, true, true) &&
 	    (bus_read_8(sc->bar0, TX2_IN_CONTROL0) & TX2_IN_IDLE) &&
 	    tx2_cursor_pkt(bus_read_8(sc->bar0, TX2_IN_PKT_CNT0), c->old.packet, c->posts) &&
 	    tx2_cursor_count(bus_read_8(sc->bar0, TX2_IN_CNTS0), c->posts) &&
@@ -190,10 +202,20 @@ tx2_cycle_post(struct tx2_softc *sc, struct tx2_cycle *c,
 		valid = tx2_ring_state(sc, TX2_RINGS_CTL);
 	}
 	intr_restore(flags);
-	if (!valid)
-		return (EIO);
-	error = tx2_cycle_retire(sc, c);
-	if (error)
+	return (valid ? 0 : EIO);
+}
+
+static int
+tx2_cycle_post(struct tx2_softc *sc, struct tx2_cycle *c,
+    const struct tx2_frame_port *port, const uint8_t mac[6])
+{
+	const struct tx2_native_frame *f = &c->frame;
+	int error;
+
+	if (c->posts >= TX2_CYCLE_TX_LIMIT)
+		return (EPERM);
+	if ((error = tx2_cycle_stage(sc, c, c->posts, port, mac)) ||
+	    (error = tx2_cycle_kick(sc, c)) || (error = tx2_cycle_retire(sc, c)))
 		return (error);
 	switch (be16dec(f->frame + 12 + tx2_frame_tag_bytes(f->frame))) {
 	case 0x0800: c->out4++; break;

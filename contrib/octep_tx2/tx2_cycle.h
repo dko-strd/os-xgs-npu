@@ -15,6 +15,24 @@
 
 #include "tx2_window.h"
 
+#ifdef TX2_RUNNING_GET
+static inline bool tx2_lan_cancelled(struct tx2_cycle *);
+#endif
+
+/* Preserve the pinned cycle ABI. A later owner can bind cancellation
+ * to the live session number. Independent shutdown and the subsequent
+ * reset of a stopped image do not inherit that session's stop request.
+ */
+static inline bool
+tx2_cycle_halted(struct tx2_cycle *c)
+{
+#ifdef TX2_RUNNING_GET
+	if (c->active && tx2_lan_cancelled(c))
+		return (true);
+#endif
+	return (atomic_load_acq_int(&c->halt) != 0);
+}
+
 /* The board-side global multicast status is NCB-only. Before each
  * inspection the operator checks it on the target, as well as drop state
  * for all 16 queues and physical isolation. Check local IDLE afterwards.
@@ -71,7 +89,7 @@ tx2_cycle_reset(struct tx2_softc *sc, struct tx2_cycle *c, unsigned q, bool inpu
 	bool valid;
 	register_t flags;
 
-	if (atomic_load_acq_int(&c->halt))
+	if (tx2_cycle_halted(c))
 		return (ECANCELED);
 	if (q >= TX2_RINGS_COUNT || (input ? q || c->dp.iq_stores :
 	    c->dp.iq_stores != 1 || q != c->dp.rx.resets) || c->dp.rx.master_attempted ||
@@ -157,7 +175,7 @@ tx2_cycle_arm_one(struct tx2_softc *sc, struct tx2_cycle *c, unsigned q, bool in
 	uint64_t readback;
 	bool valid;
 
-	if (atomic_load_acq_int(&c->halt))
+	if (tx2_cycle_halted(c))
 		return (ECANCELED);
 	if (q >= TX2_RINGS_COUNT || !dp->rx_handed || !r->master_attempted ||
 	    r->master_off || r->resets != TX2_RINGS_COUNT || tx2_engine_guard(sc, true) ||
@@ -166,7 +184,7 @@ tx2_cycle_arm_one(struct tx2_softc *sc, struct tx2_cycle *c, unsigned q, bool in
 	    q != r->enabled || q != dp->oq_enables)))
 		return (EPERM);
 	flags = intr_disable();
-	valid = tx2_engine_pair(sc, q, input, credit) &&
+	valid = !tx2_cycle_halted(c) && tx2_engine_pair(sc, q, input, credit) &&
 	    bus_read_8(sc->bar0, TX2_IN_PKT_CNT0) == c->old.packet &&
 	    (bus_read_8(sc->bar0, ctl) & (input ? TX2_IN_IDLE : TX2_OUT_IDLE)) &&
 	    bus_read_8(sc->bar0, bell) == 0 && bus_read_8(sc->bar0, cn) == 0;
@@ -214,7 +232,7 @@ tx2_cycle_arm(struct tx2_softc *sc, struct tx2_cycle *c)
 	if (!c->dp.rx_handed || r->master_attempted || tx2_engine_guard(sc, false) ||
 	    tx2_data_pkt(sc, c->old.packet) || sbinuptime() >= c->expires)
 		return (EPERM);
-	if (atomic_load_acq_int(&c->halt))
+	if (tx2_cycle_halted(c))
 		return (ECANCELED);
 	r->master_attempted = true;
 	r->master_off = false;

@@ -31,7 +31,7 @@ struct tx2_cycle {
 	int error, stop, backend;
 };
 
-static const struct tx2_frame_port *
+static inline const struct tx2_frame_port *
 tx2_cycle_port(const struct tx2_cycle *c)
 {
 	return (&c->trial->duplex.binding.ports[0]);
