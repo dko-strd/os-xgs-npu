@@ -70,6 +70,33 @@ tx2_get_request(uint16_t tag, unsigned attr, uint32_t req[8])
 	return (0);
 }
 
+/*
+ * The firmware can rewrite the request's port and dev_id in place.
+ * The first held Port1 MTU response on the XGS 4500r1 changed only
+ * words 2 and 3 from 0x8446,0 to 4,2. Check both fields as a pair.
+ * Before posting, all eight words must always match the original.
+ */
+static inline bool
+tx2_attr_owned(const uint32_t sent[8], const uint32_t live[8], bool replying)
+{
+	unsigned i;
+
+	if (sent == NULL || live == NULL || (sent[0] != 3 && sent[0] != 4) || sent[3] != 0)
+		return (false);
+	for (i = 0; i < TX2_FRAME_PORTS; i++)
+		if (sent[2] == tx2_ports_hypothesis[i])
+			break;
+	if (i == TX2_FRAME_PORTS)
+		return (false);
+	for (i = 0; i < 8; i++)
+		if (i != 2 && i != 3 && sent[i] != live[i])
+			return (false);
+	if (live[2] == sent[2] && live[3] == 0)
+		return (true);
+	return (replying && (sent[2] & 0x8000) != 0 &&
+	    live[2] == ((sent[2] >> 8) & 0x3f) && live[3] == ((sent[2] >> 5) & 7));
+}
+
 /* The host reserves the full 256-byte union after the response header.
  * Some servers return just the parameter, with or without word padding.
  * Decode only the named fields and never consume padding.

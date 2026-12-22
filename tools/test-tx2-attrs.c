@@ -291,6 +291,31 @@ test_mac(void)
 	assert(!tx2_get_unique_mac(&set, 0));
 }
 
+static void
+test_in_place(void)
+{
+	uint32_t sent[8] = { 3, 2, 0x8446, 0, 1500 }, live[8];
+
+	for (unsigned i = 0; i < 12; i++) {
+		if (i != 0)
+			assert(tx2_get_request(tags[i], TX2_GET_STATE, sent) == 0);
+		memcpy(live, sent, sizeof(live));
+		assert(tx2_attr_owned(sent, live, false) && tx2_attr_owned(sent, live, true));
+		if (i < 8) {
+			live[2] = i + 4;
+			live[3] = 2;
+			assert(!tx2_attr_owned(sent, live, false) && tx2_attr_owned(sent, live, true));
+		}
+		for (unsigned j = 0; j < 256; j++) {
+			live[j / 32] ^= 1U << (j & 31);
+			assert(!tx2_attr_owned(sent, live, true));
+			live[j / 32] ^= 1U << (j & 31);
+		}
+	}
+	sent[2] = live[2] = 0x8c46;
+	assert(!tx2_attr_owned(sent, live, true));
+}
+
 int
 main(void)
 {
@@ -303,6 +328,7 @@ main(void)
 	list.ports[12].tag = 0x8c46;
 	list.ports[13].tag = 6;
 	list.ports[13].flags = 3;
+	test_in_place();
 	test_rejections(list);
 	test_mac();
 	for (unsigned i = 0; i < 3; i++)
