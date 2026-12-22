@@ -13,6 +13,9 @@
 
 #include "tx2_pf.h"
 #include <sys/linker.h>
+#ifdef TX2_DATA
+#include "tx2_rings.h"
+#endif
 
 /* Must be called under the topology lock. Only the exact lab PF is eligible. */
 static struct tx2_softc *
@@ -47,7 +50,11 @@ tx2_claimed_pf(void)
 	sx_slock(&sc->lock);
 	match = !sc->stopping && sc->lab.abi == TX2_LAB_ABI &&
 	    sc->state.ready && sc->lab.offer.accepted &&
-	    sc->state.ring_ctl == TX2_CLAIM_CTL && sc->lab.tag != NULL;
+	    sc->lab.tag != NULL && (sc->state.ring_ctl == TX2_CLAIM_CTL
+#ifdef TX2_DATA
+	    || (sc->lab.rings != NULL && sc->state.ring_ctl == TX2_RINGS_CTL)
+#endif
+	    );
 	sx_sunlock(&sc->lock);
 	if (!match)
 		return (NULL);
