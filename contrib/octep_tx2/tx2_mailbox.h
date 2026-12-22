@@ -15,6 +15,23 @@
 #include "tx2_discover.h"
 #ifdef TX2_DATA
 #include "tx2_data.h"
+#ifdef TX2_PACKET_NWA
+static uint64_t tx2_mb_packet;
+#endif
+
+/* The boot sequence requires the untouched SDP acknowledgement.
+ * A later, quiescent companion may attest a completed packet count
+ * under the PF lock, using its pinned owner and stopped queue image.
+ */
+static inline int
+tx2_mb_counter(struct tx2_softc *sc)
+{
+#ifdef TX2_PACKET_NWA
+	return (tx2_data_pkt(sc, tx2_mb_packet));
+#else
+	return (tx2_data_ack(sc));
+#endif
+}
 #endif
 
 static int
@@ -41,7 +58,7 @@ tx2_mb_check(void *arg)
 	    !sc->state.ready || sc->state.fw.cookie != TX2_MB_COOKIE ||
 	    sc->state.fw.body != TX2_MB_BODY ||
 #ifdef TX2_DATA
-	    tx2_data_ack(sc) ||
+	    tx2_mb_counter(sc) ||
 	    tx2_mb_read(sc, 8, &word) || word != 0x7fcc ||
 	    tx2_mb_read(sc, 12, &word) || word != 0x8000 ||
 	    tx2_mb_read(sc, 16, &word) || word != 0x8000 ||
@@ -94,7 +111,7 @@ tx2_mb_wait(void *arg, uint32_t expected)
 
 	do {
 #ifdef TX2_DATA
-		if (tx2_data_ack(sc) ||
+		if (tx2_mb_counter(sc) ||
 #else
 		if (!tx2_ring_state(sc, TX2_CLAIM_CTL) ||
 #endif
