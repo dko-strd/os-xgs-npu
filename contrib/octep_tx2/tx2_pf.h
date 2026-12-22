@@ -81,33 +81,41 @@ struct tx2_softc {
 #endif
 };
 
-/* This driver stage needs neither PCI bus mastering nor SR-IOV. */
+/* An active experiment may require precisely MEMEN | BUSMASTEREN. */
 static bool
-tx2_idle(struct tx2_softc *sc)
+tx2_command(struct tx2_softc *sc, bool master)
 {
 	device_t dev = sc->dev;
 
 	return (pci_read_config(dev, PCIR_VENDOR, 4) == ((uint32_t)TX2_PF << 16 | TX2_VENDOR) &&
-	    pci_read_config(dev, PCIR_COMMAND, 2) == PCIM_CMD_MEMEN &&
+	    pci_read_config(dev, PCIR_COMMAND, 2) ==
+	    (PCIM_CMD_MEMEN | (master ? PCIM_CMD_BUSMASTEREN : 0)) &&
 	    pci_get_powerstate(dev) == PCI_POWERSTATE_D0 &&
 	    (pci_read_config(dev, sc->iov + PCIR_SRIOV_CTL, 2) &
 	    (PCIM_SRIOV_VF_EN | PCIM_SRIOV_VF_MSE)) == 0 &&
 	    pci_read_config(dev, sc->iov + PCIR_SRIOV_NUM_VFS, 2) == 0);
 }
 
+static bool
+tx2_idle(struct tx2_softc *sc)
+{
+	return (tx2_command(sc, false));
+}
+
 #ifdef TX2_OFFER_TEST
 /*
  * The exact PCIe status includes the advisory non-fatal indication and
  * the sticky unsupported-request bit present before either driver loaded.
- * Never clear evidence or accept a new error, link change or pending request.
+ * Never clear evidence or accept a new error or link change. A pending
+ * request is permitted only during an explicitly active transfer.
  */
 static bool
-tx2_lab_pci(struct tx2_softc *sc)
+tx2_lab_mode(struct tx2_softc *sc, bool master)
 {
 	struct tx2_lab *lab = &sc->lab;
 	device_t dev = sc->dev;
 
-	if (!tx2_idle(sc) || pci_read_config(dev, PCIR_REVID, 4) != 0x02800000 ||
+	if (!tx2_command(sc, master) || pci_read_config(dev, PCIR_REVID, 4) != 0x02800000 ||
 	    pci_read_config(dev, PCIR_SUBVEND_0, 4) != 0xb200177d ||
 	    pci_read_config(dev, PCIR_STATUS, 2) != PCIM_STATUS_CAPPRESENT ||
 	    pci_read_config(dev, sc->iov + PCIR_SRIOV_CTL, 2) != 0 ||
@@ -115,7 +123,8 @@ tx2_lab_pci(struct tx2_softc *sc)
 	    pci_read_config(dev, sc->iov + PCIR_SRIOV_VF_DID, 2) != 0xb203 ||
 	    pci_read_config(dev, lab->msix + PCIR_MSIX_CTRL, 2) != 79 ||
 	    pci_read_config(dev, lab->pcie + PCIER_LINK_STA, 2) != 0x1084 ||
-	    pci_read_config(dev, lab->pcie + PCIER_DEVICE_STA, 2) != 0x0019 ||
+	    (pci_read_config(dev, lab->pcie + PCIER_DEVICE_STA, 2) &
+	    ~(master ? PCIEM_STA_TRANSACTION_PND : 0)) != 0x0019 ||
 	    pci_read_config(dev, lab->aer + PCIR_AER_UC_STATUS, 4) != 0 ||
 	    pci_read_config(dev, lab->aer + PCIR_AER_COR_STATUS, 4) != PCIM_AER_COR_ADVISORY_NF_ERROR ||
 	    pci_read_config(dev, lab->sec + 8, 4) != 0 || pci_read_config(dev, lab->pasid + 6, 2) != 0)
@@ -128,6 +137,12 @@ tx2_lab_pci(struct tx2_softc *sc)
 			return (false);
 	}
 	return (true);
+}
+
+static bool
+tx2_lab_pci(struct tx2_softc *sc)
+{
+	return (tx2_lab_mode(sc, false));
 }
 
 static bool
