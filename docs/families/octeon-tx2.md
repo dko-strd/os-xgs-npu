@@ -5,7 +5,7 @@
     driver     octep_tx2_offer and companions (lab only)
     platforms  xgs1ul, xgs1ul_4x80, xgs2u, xgs2ub
     hardware   XGS 4500r1 under SFOS and OPNsense 26.7
-    state      One physical ARP exchange through FreeBSD oxp0 on Port1
+    state      Port1 IPv4 and IPv6 TCP/UDP, cold peer IPv6 discovery pending
 
 ## XGS 4500r1 under SFOS
 
@@ -53,8 +53,8 @@ reproduce the observed interface structure.
   the later FreeBSD preflight was also zero.
 
 Keep the CN83XX probe restricted to `177d:a300`. On the XGS 4500r1 an
-isolated peer received one ARP reply through the [TX2 lab driver](../octeontx/tx2-lab.md).
-The trial stopped the queues and closed the interface after that exchange.
+isolated peer exchanged application data with FreeBSD on Port1 through
+the [TX2 lab driver](../octeontx/tx2-lab.md#port1-traffic-on-2026-12-22).
 Sustained traffic, SFP+ operation, port isolation and OPNsense firewall
 enforcement still need physical tests.
 
@@ -76,8 +76,8 @@ securelevel may prevent the read. A failed read is an error, never a zero status
 Exit 0 means the inspection completed. A missing VSEC yields null for both the offset and
 status. Only status 1 sets `marvell_ready` to true. This describes one check in the reference
 driver. It says nothing about the mailbox, link state or packet delivery. The `driver` field
-stays null because this project has no TX2 network driver. Only the offline modes include scratch
-data. The separate native survey below reads BAR0.
+stays null because TX2 still requires separate lab modules. Only the offline modes include
+scratch data. The separate native survey below reads BAR0.
 
 ## XGS 4500r1 live boot on 2026-12-18
 
@@ -879,8 +879,80 @@ the reply on the wire and its neighbor entry reached `REACHABLE`.
 The [lab record](../octeontx/tx2-lab.md#physical-port1-arp-trial-on-2026-12-22)
 includes the stop checks, retained queue state and one unexplained output
 error. A further OQ13 count was left unconsumed. No ICMP response was
-verified on the appliance. The separate [guest tests](../octeontx/tx2-lab.md#isolated-ethernet-guest-tests)
+verified during this first trial. The separate [guest tests](../octeontx/tx2-lab.md#isolated-ethernet-guest-tests)
 used synthetic ingress and exercised additional protocols entirely in KVM.
+
+## Port1 traffic and IPv6 multicast on 2026-12-22
+
+The [next bounded session](../octeontx/tx2-lab.md#port1-traffic-on-2026-12-22)
+at `34f40f07` verified echo and small TCP and UDP request/response
+exchanges over both IP versions on the physical Port1 jack. A local
+FreeBSD PF rule selectively blocked IPv4 echo requests. The driver
+completed 159 sends and delivered 153 of 155 received frames. The two
+skips coincided with the admin-down test.
+
+IPv6 neighbor discovery succeeded when FreeBSD sent the first request.
+In the other direction the peer captured three outgoing solicited-node
+multicast requests with no reply. No corresponding OQ completions
+appeared. The loss is consistent with filtering before host reception.
+These counts cannot identify the component responsible.
+
+### Multicast handling in the host and target
+
+At that revision [tx2_ifnet.c](../../contrib/octep_tx2/tx2_ifnet.c)
+(176–180, 277–289) acknowledged multicast list changes locally. It
+did not program membership on the target. For IPv6 multicast,
+`tx2_accept()` checks the `33:33` destination against the low 32 bits of
+the IPv6 group and the interface's link-layer memberships. The
+[RX parser](../../contrib/octep_tx2/tx2_frame.h) also checks the
+physical tag. These checks occur after a frame reaches an OQ.
+
+The [Build 576 BSP](#cross-check-against-the-sophos-bsp) shows separate
+controls for physical ports and the NPU's Ethernet receiver.
+
+* **Linux physical ports.** The nested `pport.tar.bz2` (SHA-256
+  `ca62f7cc9e115a54382406bc68eea88ac53ec7e2b9fb708adfbf19ea5e1bb7e6`)
+  has the multicast worker in `pport_dev.c` (601–692, 700–748, 753–775,
+  851–854). It adds and deletes individual group addresses by physical
+  port. `IFF_ALLMULTI`, exceeding the multicast limit or exceeding the
+  total MAC capacity including the primary address selects all-multicast
+  reception. The [SWITCH_INIT parser](../../contrib/octep_tx2/tx2_nwa.h)
+  reads the unicast, multicast and total limits at +6, +8 and +10.
+* **NetAgent commands.** See `module-host/mv_nwa_host.h` (160–171,
+  250–259, 344–359, 390–396) and `mv_nwa_host.c` (666–718, 995–1005)
+  in `netagent.tar.bz2`. The host `mv_nwa_host.ko` confirms `MC_ADD`
+  (`0x49`, .text 0x7c0–0x823), `MC_DELETE` (`0x4a`, 0x850–0x8b3)
+  and `ALLMULTI` (`0x46`, 0xb80–0xbdc). In the 32-byte SET (3) the
+  attribute is at +4, the physical tag at +8 and zero at +12. The
+  value at +16 is six MAC bytes in wire order for a group or a
+  one-byte boolean for `ALLMULTI`. Unused value bytes are zero.
+* **NPU Ethernet receiver.** In the GPL package, the Sophos DPDK patch
+  `sdk-ext-sophos/patches/octeontx2/common/dpdk/0004-keep-allmulti-enabled-always.patch`
+  enables all-multicast at device start (8–9) and after promiscuous
+  mode ends (19–22). It makes disable return success without changing
+  the receiver (28–35) and allows a group MAC add to return success
+  without programming the address (43–45). The matching [TX2 usfp](#netagent-and-switch-tags-in-the-complete-image)
+  calls the enable routine at 0x92df80 and 0x9381f4. See the disable
+  return at 0x9382d0–0x9382d4 and group path at 0x922168–0x922198.
+  The enable path at 0x938190–0x9381b8 requests `NIX_SET_RX_MODE`
+  (`0x800b`) with mode 5 and ignores the result. See DPDK 19.11
+  `drivers/common/octeontx2/otx2_mbox.h` (273, 1030–1034).
+
+The restricted Marvell SDK archive `sources-dpdk_app-SDK10.22.03.tar.bz2`
+(SHA-256 `d9a220027bb7a3f049bab7e373b2efb9ffc8c8cfca9721364652f58ceddd22c1`)
+describes the SoC agent's separate application mailbox in
+`common/lib/soc_agent/soc_agent.c` (827–908, 1132–1149, 1176–1183,
+1547–1562). Compare `soca_process_port_attr_set` in `usfp` at
+0x889acc–0x889ad0, 0x889b68–0x889b7c and 0x88a1b0. Only interface
+observations are recorded. The inspected package did not include the
+external switch implementation of `/usr/marvell/NetAgent`.
+
+At this checkpoint the FreeBSD host had sent no multicast SET. Neither
+the DPDK patch nor a successful command proves forwarding through the
+external switch. A follow-up test needs the exact solicited-node group
+on the measured tag, independent peer capture, a matching RX slot and
+a neighbor advertisement with the peer cache initially empty. Keep
+the per-port tag and membership checks in place throughout.
 
 ## What is known without the hardware
 

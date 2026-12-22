@@ -1,5 +1,11 @@
 <!-- reviewed: 2026-12-22 -->
-# XGS 4500r1 lab runs through the first physical ARP reply
+# XGS 4500r1 Port1 lab runs through TCP and UDP
+
+On 2026-12-22 FreeBSD and an isolated peer exchanged TCP and UDP
+application data over IPv4 and IPv6 through one copper jack. A short
+[Port1 session](#port1-traffic-on-2026-12-22) also exercised local PF
+filtering. IPv6 worked after FreeBSD initiated neighbor discovery.
+The peer could not discover FreeBSD from an empty neighbor cache.
 
 On 2026-12-22 an isolated Linux peer received a 60-byte ARP reply from
 FreeBSD `oxp0` over the physical Port1 jack at 1 Gbit/s full duplex.
@@ -48,12 +54,13 @@ reuses an existing `sys` directory without checking its contents.
     NONET=1 SRCPOOL="$PWD" DST="$DST" sh contrib/npuep/fetch-sources.sh
     mkdir -m 700 build-tx2
     for name in sdp map frame nwa ports offer reply discover attrs queue rings lif rpc flight \
-        link open link-state storage run send duplex; do
+        link open link-state storage run send duplex linear cursor; do
         cc -std=c11 -O2 -Wall -Wextra -Werror "tools/test-tx2-$name.c" -o "build-tx2/test-$name"
         "./build-tx2/test-$name"
     done
     nm -D /boot/kernel/kernel > build-tx2/exports
-    for name in offer reply nwa attrs check layout buffers service calls link binding program trial; do
+    for name in offer reply nwa attrs check layout buffers service calls link binding program \
+        trial cycle; do
         SYSDIR="$DST/sys" sh contrib/octep_tx2/build.sh "$name"
         m="contrib/octep_tx2/octep_tx2_$name.ko"
         uname -v | cmp - "$m.kernel"
@@ -112,7 +119,7 @@ Ethernet stack. They access no TX2 device or DMA queues.
   IPv6 neighbor advertisement. A TCP SYN to a closed port elicited
   RST+ACK and a UDP datagram elicited ICMP port unreachable. These
   results cover neither application transfers nor physical isolation.
-  The hardware trial used the one-reply backend.
+  The first physical ARP trial used the one-reply backend.
 
 ## Reproduce the isolated boot
 
@@ -411,8 +418,8 @@ These last two counters cover different paths. The
 an error before it invokes the backend. No trace identified which path
 accounted for this event.
 
-OQ13 also counted one packet that the driver did not consume. It could
-have been related to the ping attempt. Its contents are unknown.
+OQ13 also counted one packet that the trial did not consume. The
+[later audit](#port1-traffic-on-2026-12-22) identified it as IPv4.
 OQ13 and OQ14 retained `OUT_SLIST_DBELL=0x10000000ff0`, byte offset
 256 and 4080 credits remaining. OQ0 retained 4096. The 16-credit
 change on each active queue exceeds its packet count. Do not derive a
@@ -421,9 +428,64 @@ software consumer position or a safe refill count from that difference.
 Two post-stop observations on the NPU with `txcsr` showed low 16 bits
 `0x0001` for `SDPX_OUT_MCAST_CTL` and `0xffff` for
 `SDPX_OUT_DROP_STATEX[0]`. `OUT_WMARK` read `0x400`. These readings
-describe the stopped state only. The driver retained the mappings,
-queue data and closed interface. No queue restart or memory release
-was tested.
+describe the stopped state only. The trial retained the mappings,
+queue data and closed interface.
+
+## Port1 traffic on 2026-12-22
+
+The [cycle companion](../../contrib/octep_tx2/octep_tx2_cycle.c) at
+`34f40f07` ran on the same boot. Only Port1 had a cable, connected to
+the isolated peer. The operator deleted the original `oxp0` address,
+set the interface down and renamed it `trial0`. That instance remained
+permanently stopped.
+
+1. Both target observations above showed SDP multicast idle and all
+   16 drop-state bits set. These are queue checks. They say nothing
+   about Ethernet multicast membership. The `.p1_audit=1`
+   [slot check](../../contrib/octep_tx2/tx2_rest.h) validated all
+   four retained slots under CPU ownership, including the extra IPv4
+   frame on OQ13.
+2. Within the 120-second audit validity period, `.p1_window=1` started
+   one new `oxp0` with a 180-second upper bound. The
+   [restart checks](../../contrib/octep_tx2/tx2_cycle.h) covered the
+   inactive doorbell resets for IQ0 and all 16 OQs. The driver
+   subtracted the recorded counts on three queues (`IQ0=1`, `OQ13=1`,
+   `OQ14=3`) and preserved IQ0's packet statistic. Each OQ received
+   one credit grant. The [service loop](../../contrib/octep_tx2/tx2_service_loop.h)
+   used IQ0 for [single-buffer sends](../../contrib/octep_tx2/tx2_linear.h).
+3. Check both endpoints, with the listener bound to the peer's
+   isolated Ethernet interface. Keep cold neighbor tests separate
+   from tests with a learned entry. At this checkpoint the host had
+   made no multicast filter changes on the NPU.
+
+| Test | Physical result |
+|---|---|
+| IPv4 echo | Peer to FreeBSD 5/5, reverse 4/4. The peer received 10/10 replies with 1472 bytes of data and DF set, another 12/12 at 1472 and 50/50 at 512. |
+| Cold IPv6 discovery from the peer | An independent `AF_PACKET` capture confirmed three correct multicast neighbor solicitations. No advertisement returned and `oxp0` counters stayed unchanged. |
+| Cold IPv6 discovery from FreeBSD | Fresh resolution and 3/3 echo replies. With the neighbor learned, the peer received 5/5 replies and 15/15 with 1452 bytes of data, filling the 1500-byte IPv6 MTU. |
+| TCP and UDP over each IP version | In four separate exchanges, FreeBSD `nc` sent a small application request and received the checked response from the peer. |
+| Interface controls | Admin down suppressed both IPv4 replies. Admin up restored 5/5. A request to change the MTU to 1600 failed. |
+
+PF was initially disabled, with no rules, states, NAT or anchors.
+The sole temporary rule `block drop in quick on oxp0 inet proto icmp icmp-type echoreq`
+matched three packets (252 bytes). IPv4 echo returned 0/3 while IPv6
+returned 3/3. Disabling PF and removing the rule restored the initial
+empty ruleset and 4/4 IPv4 replies. This tested local FreeBSD PF input
+only. Forwarding, port isolation and OPNsense policy remain untested.
+
+`netstat` showed 153 received and 159 transmitted packets with zero
+errors or drops on the new interface. After admin down and `.p1_halt=1`,
+`.packets` reported `complete=1 fault=0`, 159 IQ0 completions and
+`pkt=0x4040a6`. All 16 OQs stopped, IQ0 and the output path were idle,
+DMA synchronization and drain checks passed and PCI command `0x0002`
+confirmed bus mastering off. After removal of the lab addresses,
+`.p1_release=1` detached only the new native interface. DMA memory
+remained pinned.
+
+The final audit validated all 155 completed slots, comprising four ARP,
+101 IPv4 and 50 IPv6 frames. Two skips account for the two IPv4 probes
+while down. There were zero FIFO drops and no extra completions for
+the missing solicitations. See the [multicast evidence](../families/octeon-tx2.md#port1-traffic-and-ipv6-multicast-on-2026-12-22).
 
 ## Stop conditions
 
@@ -434,7 +496,7 @@ an attempt. [`tx2_reply_once()`](../../contrib/octep_tx2/tx2_reply.h)
 allows up to 40 polls roughly 100 ms apart. Only the outstanding request
 can remain pending. A repeated offer, unexpected word, failed guard,
 ambiguous write or timeout requires investigation. Never clear the
-counter, replay a store or assume a host reboot reset the NPU.
+SDP packet statistic, replay a store or assume a host reboot reset the NPU.
 
 The reply invalidates the prior snapshot. Only an acknowledged reply
 allows the companion to refresh it. `.ready` describes the facility map.
@@ -444,7 +506,7 @@ cannot establish that every posted write has arrived. Keep all DMA pages
 and mappings pinned even after bus mastering is off. No release after
 device DMA has been validated.
 
-Physical tests still need repeated packet delivery, IPv4 and IPv6,
-TCP and UDP application traffic, independently measured bindings on the
-other eleven jacks, isolation between ports and OPNsense firewall
-enforcement. No SFP+ traffic was tested.
+Physical tests still need cold IPv6 discovery from the peer, measured
+bindings on the other eleven jacks including all four SFP+ ports,
+VLAN handling, routing, isolation, OPNsense firewall enforcement,
+reboot persistence and sustained traffic.
