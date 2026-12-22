@@ -66,14 +66,21 @@ tx2_data_guard(void *arg, uint64_t ctl)
 }
 
 static inline int
-tx2_data_ack(struct tx2_softc *sc)
+tx2_data_pkt(struct tx2_softc *sc, uint64_t expected)
 {
 	uint64_t word;
 
-	if (tx2_data_guard(sc, TX2_RINGS_CTL) != 0 ||
-	    tx2_data_read(sc, TX2_IN_PKT_CNT0, &word) != 0 || word != TX2_RINGS_ACK)
+	if (expected < TX2_RINGS_ACK || expected >> 36 ||
+	    tx2_data_guard(sc, TX2_RINGS_CTL) != 0 ||
+	    tx2_data_read(sc, TX2_IN_PKT_CNT0, &word) != 0 || word != expected)
 		return (EIO);
 	return (0);
+}
+
+static inline int
+tx2_data_ack(struct tx2_softc *sc)
+{
+	return (tx2_data_pkt(sc, TX2_RINGS_ACK));
 }
 
 /* Diagnostics must not expose DMA addresses, even following a mismatch. */

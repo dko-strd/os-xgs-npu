@@ -119,7 +119,7 @@ tx2_storage_guard(struct tx2_softc *sc)
  * a fresh read-only snapshot, without reopening or modifying that channel.
  */
 static inline int
-tx2_storage_rpc(struct tx2_softc *sc)
+tx2_storage_rpc_at(struct tx2_softc *sc, uint64_t expected)
 {
 	struct tx2_transport *t = sc->lab.transport;
 	const struct tx2_rpc *rpc = sc->lab.rpc;
@@ -127,7 +127,7 @@ tx2_storage_rpc(struct tx2_softc *sc)
 	struct tx2_lif_evidence proof;
 	uint64_t word;
 
-	if (tx2_storage_guard(sc) || !tx2_profile(sc) || tx2_data_ack(sc) ||
+	if (tx2_storage_guard(sc) || !tx2_profile(sc) || tx2_data_pkt(sc, expected) ||
 	    t == NULL || !t->configured || t->mapped != 3 || t->stores != 18 || t->bells != 6 ||
 	    rpc != &t->rpc || rpc->phase != TX2_RPC_FINISHED || rpc->completed != 5 ||
 	    rpc->cmd != TX2_LIF_PPORT || rpc->iface != tx2_lif_ids[0] || rpc->rc || rpc->reply_len ||
@@ -146,7 +146,13 @@ tx2_storage_rpc(struct tx2_softc *sc)
 			return (EIO);
 	if (tx2_read(t->page, 1, 0, 8, &word) || word != le64dec(t->state))
 		return (EIO);
-	return (tx2_data_ack(sc));
+	return (tx2_data_pkt(sc, expected));
+}
+
+static inline int
+tx2_storage_rpc(struct tx2_softc *sc)
+{
+	return (tx2_storage_rpc_at(sc, TX2_RINGS_ACK));
 }
 
 /* Read packet memory only with CPU ownership and a fully checked arena. */
@@ -213,13 +219,13 @@ tx2_storage_quiet(struct tx2_softc *sc)
  * IQ and TX stay CPU-owned for a separate, verified TX handoff.
  */
 static inline int
-tx2_storage_sync(void *arg, bool before)
+tx2_storage_sync_at(void *arg, bool before, uint64_t expected)
 {
 	struct tx2_softc *sc = arg;
 	const struct tx2_buffer *list, *data;
 
 	if (tx2_storage_quiet(sc) || sc->lab.rings->phase != TX2_RINGS_PROGRAMMED ||
-	    sc->lab.rings->stores != TX2_STORAGE_PROGRAMMED || (before && tx2_data_ack(sc)))
+	    sc->lab.rings->stores != TX2_STORAGE_PROGRAMMED || (before && tx2_data_pkt(sc, expected)))
 		return (EBUSY);
 	for (unsigned i = 0; i < TX2_RINGS_COUNT; i++) {
 		list = &sc->lab.arena->region[TX2_BUF_LIST(i)];
@@ -228,6 +234,12 @@ tx2_storage_sync(void *arg, bool before)
 		bus_dmamap_sync(data->tag, data->map, before ? BUS_DMASYNC_PREREAD : BUS_DMASYNC_POSTREAD);
 	}
 	return (0);
+}
+
+static inline int
+tx2_storage_sync(void *arg, bool before)
+{
+	return (tx2_storage_sync_at(arg, before, TX2_RINGS_ACK));
 }
 #endif
 #endif
