@@ -9,7 +9,7 @@
 # Lab builds only. Use the result of contrib/npuep/fetch-sources.sh.
 set -eu
 cd "$(dirname "$0")"
-unset TX2_PF_DRIVER TX2_OFFER_TEST TX2_REPLY_TEST TX2_NWA_TEST TX2_ATTRS_TEST
+unset TX2_PF_DRIVER TX2_OFFER_TEST TX2_REPLY_TEST TX2_NWA_TEST TX2_ATTRS_TEST TX2_CHECK_TEST
 case "$#:${1-}" in
     0:) module=octep_tx2.ko ;;
     1:pf) module=octep_tx2_pf.ko; export TX2_PF_DRIVER=1 ;;
@@ -17,7 +17,8 @@ case "$#:${1-}" in
     1:reply) module=octep_tx2_reply.ko; export TX2_REPLY_TEST=1 ;;
     1:nwa) module=octep_tx2_nwa.ko; export TX2_NWA_TEST=1 ;;
     1:attrs) module=octep_tx2_attrs.ko; export TX2_ATTRS_TEST=1 ;;
-    *) echo "usage: sh build.sh [pf|offer|reply|nwa|attrs]" >&2; exit 64 ;;
+    1:check) module=octep_tx2_check.ko; export TX2_CHECK_TEST=1 ;;
+    *) echo "usage: sh build.sh [pf|offer|reply|nwa|attrs|check]" >&2; exit 64 ;;
 esac
 : "${SYSDIR:?set SYSDIR to the matching OPNsense sys directory}"
 kernel=$(uname -v)
