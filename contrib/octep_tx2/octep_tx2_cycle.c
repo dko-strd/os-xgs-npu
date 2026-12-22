@@ -65,9 +65,10 @@ tx2_cycle_go(struct tx2_softc *sc, struct tx2_cycle *c)
 			break;
 		pause("tx2up", MAX(1, hz / 100));
 	}
-	if ((error = tx2_cycle_prepare(sc, c)) == 0 &&
+	if ((error = tx2_cycle_prepare(sc, c, tx2_cycle_port(c), false)) == 0 &&
 	    (error = tx2_cycle_arm(sc, c)) == 0)
-		error = tx2_cycle_service(sc, c);
+		error = tx2_cycle_service(sc, c, tx2_cycle_port(c), sc->lab.rpc->entry.mac,
+		    sc->lab.link->scan.sample[1].ports[0].speed);
 finish:
 	c->error = error;
 	c->stop = tx2_cycle_stop(sc, c);

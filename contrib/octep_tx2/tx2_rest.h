@@ -187,7 +187,7 @@ tx2_rest_memory(struct tx2_softc *sc, const struct tx2_rest *r, const struct tx2
 			    TX2_OQ_STRIDE_MIN - roundup2(TX2_OQ_BUFSIZE, 8)))
 				return (EPROTO);
 			m->packets++;
-			switch (be16dec(frame.frame + 12)) {
+			switch (be16dec(frame.frame + 12 + tx2_frame_tag_bytes(frame.frame))) {
 			case 0x0800: m->ip4++; break;
 			case 0x0806: m->arp++; break;
 			case 0x86dd: m->ip6++; break;

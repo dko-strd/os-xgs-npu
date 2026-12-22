@@ -5,7 +5,7 @@
  * rewrite of this file, by any person or tool, must keep these lines and the BSD-2-Clause licence
  * text; removing them infringes the author's copyright.
  *
- * Polled Port1 data path for the isolated peer. The only TX source
+ * Polled data path for one measured jack and an isolated peer. The only TX source
  * is the FreeBSD interface. Leave packet checksums to the native stack.
  */
 #ifndef XGS_TX2_SERVICE_LOOP_H
@@ -51,7 +51,7 @@ tx2_cycle_sample(struct tx2_softc *sc, struct tx2_cycle *c)
 }
 
 static int
-tx2_cycle_ingress(struct tx2_softc *sc, struct tx2_cycle *c)
+tx2_cycle_ingress(struct tx2_softc *sc, struct tx2_cycle *c, const struct tx2_frame_port *port)
 {
 	const uint8_t *peer = c->trial->duplex.evidence.peer_mac;
 	struct tx2_datapath *dp = &c->dp;
@@ -70,7 +70,7 @@ tx2_cycle_ingress(struct tx2_softc *sc, struct tx2_cycle *c)
 		}
 		if (error)
 			return (error);
-		if (!tx2_frame_parse_rx(dp->slot, sizeof(dp->slot), tx2_cycle_port(c), 1, &frame) ||
+		if (!tx2_frame_parse_rx(dp->slot, sizeof(dp->slot), port, 1, &frame) ||
 		    memcmp(frame.frame + 6, peer, 6))
 			return (EPROTO);
 		d->consumed[q]++;
@@ -81,7 +81,7 @@ tx2_cycle_ingress(struct tx2_softc *sc, struct tx2_cycle *c)
 		}
 		if (error)
 			return (error);
-		switch (be16dec(frame.frame + 12)) {
+		switch (be16dec(frame.frame + 12 + tx2_frame_tag_bytes(frame.frame))) {
 		case 0x0800: c->in4++; break;
 		case 0x0806: c->arp++; break;
 		case 0x86dd: c->in6++; break;
@@ -137,13 +137,12 @@ tx2_cycle_retire(struct tx2_softc *sc, struct tx2_cycle *c)
 }
 
 static int
-tx2_cycle_post(struct tx2_softc *sc, struct tx2_cycle *c)
+tx2_cycle_post(struct tx2_softc *sc, struct tx2_cycle *c,
+    const struct tx2_frame_port *port, const uint8_t mac[6])
 {
 	const struct tx2_buffer *iq = &sc->lab.arena->region[TX2_BUF_IQ];
 	const struct tx2_buffer *tx = &sc->lab.arena->region[TX2_BUF_TX];
 	const struct tx2_ring_iovas *map = &sc->lab.rings->iovas;
-	const struct tx2_frame_port *port = tx2_cycle_port(c);
-	const uint8_t *mac = sc->lab.rpc->entry.mac;
 	struct tx2_native_frame *f = &c->frame;
 	struct tx2_linear *img = &c->image;
 	struct tx2_datapath *dp = &c->dp;
@@ -196,7 +195,7 @@ tx2_cycle_post(struct tx2_softc *sc, struct tx2_cycle *c)
 	error = tx2_cycle_retire(sc, c);
 	if (error)
 		return (error);
-	switch (be16dec(f->frame + 12)) {
+	switch (be16dec(f->frame + 12 + tx2_frame_tag_bytes(f->frame))) {
 	case 0x0800: c->out4++; break;
 	case 0x0806: c->outarp++; break;
 	case 0x86dd: c->out6++; break;
@@ -206,7 +205,8 @@ tx2_cycle_post(struct tx2_softc *sc, struct tx2_cycle *c)
 }
 
 static int
-tx2_cycle_service(struct tx2_softc *sc, struct tx2_cycle *c)
+tx2_cycle_service(struct tx2_softc *sc, struct tx2_cycle *c,
+    const struct tx2_frame_port *port, const uint8_t mac[6], unsigned speed)
 {
 	struct tx2_native_status status;
 	unsigned before;
@@ -221,12 +221,12 @@ tx2_cycle_service(struct tx2_softc *sc, struct tx2_cycle *c)
 			return (error);
 		tx2_native_status(&c->port, &status);
 		if (status.admin && !status.link) {
-			error = tx2_native_link(&c->port, sc->lab.link->scan.sample[1].ports[0].speed);
+			error = tx2_native_link(&c->port, speed);
 			if (error && error != EINPROGRESS)
 				return (error);
 		}
 		before = c->dp.observed + c->posts;
-		if ((error = tx2_cycle_ingress(sc, c)))
+		if ((error = tx2_cycle_ingress(sc, c, port)))
 			return (error);
 		for (unsigned i = 0; i < 8; i++) {
 			if (c->posts == TX2_CYCLE_TX_LIMIT || atomic_load_acq_int(&c->halt))
@@ -234,7 +234,7 @@ tx2_cycle_service(struct tx2_softc *sc, struct tx2_cycle *c)
 			error = tx2_native_take(&c->port, &c->frame);
 			if (error == EAGAIN || error == ENETDOWN)
 				break;
-			if (error || (error = tx2_cycle_post(sc, c)))
+			if (error || (error = tx2_cycle_post(sc, c, port, mac)))
 				return (error);
 		}
 		if (before == c->dp.observed + c->posts)

@@ -107,16 +107,17 @@ tx2_cycle_reset(struct tx2_softc *sc, struct tx2_cycle *c, unsigned q, bool inpu
 
 /* Clear only host memory. No live DMA destination is ever unmapped. */
 static int
-tx2_cycle_prepare(struct tx2_softc *sc, struct tx2_cycle *c)
+tx2_cycle_prepare(struct tx2_softc *sc, struct tx2_cycle *c,
+    const struct tx2_frame_port *previous, bool measuring)
 {
 	struct tx2_rest snapshot;
 	const struct tx2_buffer *b;
 	int error;
 
-	if (sc->lab.dp != &c->dp || !c->attached || c->fault || sbinuptime() >= c->expires ||
+	if (sc->lab.dp != &c->dp || c->attached == measuring || c->fault || sbinuptime() >= c->expires ||
 	    tx2_rest_read_all(sc, &snapshot, c->old.packet, c->old.sent, true) ||
 	    !tx2_rest_same(&c->old, &snapshot) ||
-	    tx2_rest_memory(sc, &c->old, tx2_cycle_port(c), c->trial->duplex.evidence.peer_mac, &c->memory))
+	    tx2_rest_memory(sc, &c->old, previous, c->trial->duplex.evidence.peer_mac, &c->memory))
 		return (EBUSY);
 	atomic_store_rel_int(&c->progress, 2);
 	error = tx2_cycle_reset(sc, c, 0, true);
