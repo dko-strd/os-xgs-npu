@@ -5,7 +5,7 @@
     driver     octep_tx2_pf (lab only), no network interfaces yet
     platforms  xgs1ul, xgs1ul_4x80, xgs2u, xgs2ub
     hardware   XGS 4500r1 under SFOS and OPNsense 26.7
-    state      SDP, 12 external NetAgent ports and two RPC reads verified, no traffic yet
+    state      Port1 gigabit link, five RPCs and stopped queue setup verified
 
 ## XGS 4500r1 under SFOS
 
@@ -53,9 +53,9 @@ reproduce the observed interface structure.
   a cold boot with FreeBSD is unknown.
 
 Keep the CN83XX probe restricted to `177d:a300`. The [TX2 lab runs](../octeontx/tx2-lab.md)
-reached the target firmware from FreeBSD. The next steps are to confirm
-one switched copper jack by link transitions and then measure traffic
-in both directions. Repeat on one direct SFP+ cage and check port
+confirmed a physical link on one switched copper jack. The next step
+is to measure traffic in both directions through the FreeBSD stack.
+Repeat on one direct SFP+ cage and check port
 isolation before introducing VLANs or offload.
 
 ### Reading the PCI status
@@ -823,6 +823,35 @@ interface independently. No vendor implementation is included.
   `pport_fpop_update` (0xb3b0) updates two entries without removing
   other aliases. A host restart or an empty RPC ring alone cannot
   establish that those initial maps survive unchanged.
+
+## Port1 on 2026-12-22
+
+Only the NetAgent entry for `0x8446` changed when an isolated peer
+connected to Port1. Both ends reported 1 Gbit/s full duplex. The NPU
+accepted LIF 4 with offload disabled and acknowledged its physical port
+update. The [lab record](../octeontx/tx2-lab.md#port1-link-and-stopped-queues-on-2026-12-22)
+separates this link evidence from the still unmeasured packet tag.
+
+* **NetAgent.** The BSP's `module-host/mv_nwa_host.h` (306–313,
+  327–329, 390–396) places `port` and `dev_id` at command offsets +8
+  and +12. The first MTU SET showed the target replacing `0x8446, 0`
+  with `4, 2` there. Those values match bits 13–8 and 7–5 of the tag.
+  Since `97745851`, [tx2_attr_owned()](../../contrib/octep_tx2/tx2_attrs.h)
+  requires the original eight words before posting. At receipt time
+  it also accepts the exact translated pair for a known switch tag
+  with all other words unchanged. The SET still requires an eight-byte
+  reply with marker `0x14` and return code zero.
+* **Link sequence.** The Build 576 host's `mv_pport.ko` at .text
+  0x2bf6–0x2c8c sets MTU, MAC and STATE 1. Its link worker uses STATE 3
+  after carrier rises (0x8b4–0x8dc). The [lab sequence](../../contrib/octep_tx2/tx2_link_state.h)
+  additionally checks both scans and requires independent peer evidence.
+* **Stopped queues.** In `octeon_drv.ko`, `cn93xx_setup_oq_regs`
+  (0xfd69–0xfd8c) writes the low 32 bits of OUT_CONTROL. The lab
+  driver preserved the upper half on all 16 output queues and checked
+  the full 64-bit readback. The [write order](../../contrib/octep_tx2/tx2_storage.h)
+  accounts for 10 stores on pair 0 and seven each on pairs 1–15.
+  Only pair 0 received instruction queue storage. All 115 readbacks
+  matched with the queues disabled.
 
 ## What is known without the hardware
 

@@ -90,7 +90,7 @@
 | | <a name="kind-octeontx"></a>**OCTEON TX provenance** &nbsp;<sub>`docs/octeontx/`</sub> | **3** | **90 days** | | |
 | 67 | [Where the OCTEON TX knowledge came from](octeontx/provenance.md) | | | 2026-10-12 | 2027-01-10 |
 | 68 | [Capturing the XGS 3300 while it runs its own firmware](octeontx/sfos-capture-plan.md) | | | 2026-10-11 | 2027-01-09 |
-| 69 | [XGS 4500r1 lab runs through the first two RPC reads](octeontx/tx2-lab.md) | | | 2026-12-22 | 2027-03-22 |
+| 69 | [XGS 4500r1 lab runs through Port1 link and stopped queue setup](octeontx/tx2-lab.md) | | | 2026-12-22 | 2027-03-22 |
 | | <a name="kind-measurements"></a>**The measurements** &nbsp;<sub>`docs/measurements/`</sub> | **138** | **180 days** | | |
 | 70 | [Measurements, by appliance](measurements/README.md) | | | 2026-10-24 | 2027-04-22 |
 | 71 | [Unusual traffic, reported, measured, 2026-10-19](measurements/anomaly-2026-10-19.md) | | | 2026-10-19 | 2027-04-17 |

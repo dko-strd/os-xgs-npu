@@ -1,11 +1,11 @@
 <!-- reviewed: 2026-12-22 -->
-# XGS 4500r1 lab runs through the first two RPC reads
+# XGS 4500r1 lab runs through Port1 link and stopped queue setup
 
-On 2026-12-22 the FreeBSD lab driver read the platform identity and an
-empty logical interface (LIF) 4 from the running NPU. Both replies arrived
-by DMA into one dedicated 4 KiB page. At this checkpoint bus mastering
-was off again, the page remained mapped and all packet queues were
-stopped. No physical port had been bound or exercised.
+On 2026-12-22 FreeBSD observed a 1 Gbit/s full-duplex link on Port1.
+The NPU acknowledged the association of logical interface (LIF) 4 with
+tag `0x8446`. The host programmed IQ0 and 16 output queues and checked
+all 115 register writes. At this checkpoint the queues were stopped
+and no physical packet transfer had been demonstrated.
 
 On 2026-12-21 the XGS 4500r1, board revision 06, acknowledged a FreeBSD
 host request for 16 VF0 rings and 16 additional VFs with one ring each.
@@ -15,7 +15,7 @@ No host DMA, queue start, packet transfer or firewall test took place.
 See the [TX2 family notes](../families/octeon-tx2.md) for the earlier
 observations and the origin of the register definitions.
 
-**Keep every front port disconnected through these reads.** The SDP
+**Keep every front port disconnected through the Port1 baseline scan.** The SDP
 reply can start services on the NPU even while the host queues are
 stopped. Each hardware action needs its own review and approval.
 The commands below stop at offline tests, boot settings and inspection.
@@ -43,12 +43,13 @@ reuses an existing `sys` directory without checking its contents.
     test ! -e "$DST"
     NONET=1 SRCPOOL="$PWD" DST="$DST" sh contrib/npuep/fetch-sources.sh
     mkdir -m 700 build-tx2
-    for name in sdp map frame nwa ports offer reply discover attrs queue rings lif rpc flight run send; do
+    for name in sdp map frame nwa ports offer reply discover attrs queue rings lif rpc flight \
+        link open link-state storage run send duplex; do
         cc -std=c11 -O2 -Wall -Wextra -Werror "tools/test-tx2-$name.c" -o "build-tx2/test-$name"
         "./build-tx2/test-$name"
     done
     nm -D /boot/kernel/kernel > build-tx2/exports
-    for name in offer reply nwa attrs check layout buffers service calls; do
+    for name in offer reply nwa attrs check layout buffers service calls link binding program; do
         SYSDIR="$DST/sys" sh contrib/octep_tx2/build.sh "$name"
         m="contrib/octep_tx2/octep_tx2_$name.ko"
         uname -v | cmp - "$m.kernel"
@@ -76,7 +77,9 @@ and every stamp to the running host's `uname -v` before use.
 The separate [KVM mapping test](../../contrib/octep_tx2/tests/dma/README.md)
 grew one private allocation to 35 regions and 33,058 pages and checked
 65,536 output descriptors. No addresses reached a device in that test.
-Only the RPC page was mapped on the appliance through the two reads below.
+The [guest Ethernet test](../../contrib/octep_tx2/tests/ifnet/README.md)
+uses synthetic frames. Neither test measures physical traffic. On the
+appliance only the RPC page was mapped until all five calls completed.
 
 ## Reproduce the isolated boot
 
@@ -197,8 +200,8 @@ output controls read `0x14000000` and `0x10000000000`. Other sampled
 queue configuration including EPVF was zero. The SDP acknowledgement
 remained in `IN_PKT_CNT0`. The scan reports `EBUSY` for the levels bit.
 The [layout check](../../contrib/octep_tx2/tx2_rings.h) requires the
-exact stopped profile. Do not ignore other blockers, clear the levels
-or clear the packet counter. Assignment left the queues disabled.
+exact stopped profile. Any other blocker ends the run. Assignment left
+the levels, packet counter and disabled queues unchanged.
 
 A target-side read with
 `txcsr -q -a0 -b1 DPIX_EBUS_PORTX_CFG` returned `0x10000` in the low
@@ -242,6 +245,65 @@ to `0x0002`.
   and VLAN 0. An empty LIF 4 does not establish an empty physical port
   table, a jack-to-tag mapping or a working Ethernet path.
 
+## Port1 link and stopped queues on 2026-12-22
+
+### A held MTU reply
+
+After rechecking the fresh target and exclusive ownership, the operator
+confirmed `.p1_epoch` with all jacks empty. NetAgent accepted `.p1_mtu`
+but the host stopped before sending its receipt. Two reads with the
+[passive inspection module](../../contrib/octep_tx2/octep_tx2_held.c)
+agreed. The `.held` report showed `turn=1 request=32 status=1 reply=8
+changed=0xc zero=0xe0 ack=0x14 rc=0`. NetAgent had translated the
+switch tag and device field in place. The [corrected check](../families/octeon-tx2.md#port1-on-2026-12-22)
+accounts for this at receipt time.
+
+On this boot a temporary companion kept outside the repository verified
+the translated command words `{3, 2, 4, 2, 1500, 0, 0, 0}` and the reply
+header twice. It sent exactly one receipt without reissuing the SET.
+Its remaining `r1_` operations correspond to the corrected `p1_` controls
+below. This recovery was specific to the held transaction. Never replay
+a command or release a response of uncertain ownership.
+
+### Link and binding
+
+1. In the [link sequence](../../contrib/octep_tx2/octep_tx2_link.c),
+   `.p1_mac` and `.p1_up` set the inventoried MAC and STATE 1.
+   `.p1_getmac` returned the same MAC. With all front jacks empty,
+   `.p1_before` read STATE and KSETTINGS for each of the 12 tags.
+2. With the serial console available, the isolated peer's cable moved
+   from the dedicated management port to Port1 only. The second 24 GETs
+   in `.p1_after` showed only bit 0 set in both change masks. Tag
+   `0x8446` went from state 0 and
+   speed 0 to state 1, speed 1000, duplex 1 and autonegotiation 1.
+   The peer independently confirmed gigabit full duplex. After
+   `.p1_peer`, `.p1_tx` set STATE 3. This stage completed 4/4 SETs and
+   49/49 GETs.
+3. The [binding module](../../contrib/octep_tx2/octep_tx2_binding.c)
+   added LIF 4 with `.p1_add` (RPC 3). The `.p1_read` result (RPC 37)
+   confirmed the MAC, MTU 1500, flags `0x0a` (admin up, L3, offload
+   disabled) and DF 0. The `.p1_bind` request (RPC 5) associated
+   LIF 4 with `0x8446`. The final `.binding` report had `phase=4 completed=5
+   rc=0` and `plan=5`. All five calls passed synchronization, trailer
+   and pending-transaction checks with bus mastering off after each.
+
+### Stopped queue programming
+
+On the appliance `.packetpages` grew the [DMA allocation](../../contrib/octep_tx2/tx2_buffers.h)
+to 35 regions, 33,058 mapped pages and 70 AMD translation table pages.
+The original RPC page and 16 receive regions of 8 MiB each were device
+read/write. IQ0 (128 KiB), one TX page (4 KiB) and 16 descriptor lists
+of 64 KiB each were device read-only. Each receive slot had a 2048-byte
+stride and a configured buffer size of 1602 bytes.
+
+[`.program`](../../contrib/octep_tx2/octep_tx2_program.c) verified all
+115 writes by readback, including the zero writes to LEVELS and CNTS
+on each side of each pair. The `.storage` report showed `checks=2 lists=16
+entries=65536 handed=1 returned=1` and `error=0`. The two checks bracketed
+the writes and the DMA synchronization of IQ0 and the descriptor lists.
+All mappings stayed pinned. No queue was enabled, no credits or packet
+doorbells were issued and `IN_PKT_CNT0` retained the SDP acknowledgement.
+
 ## Stop conditions
 
 The claim consumes its opportunity before the store and blocks further
@@ -257,14 +319,9 @@ The reply invalidates the prior snapshot. Only an acknowledged reply
 allows the companion to refresh it. `.ready` describes the facility map.
 Any unexpected mapping, descriptor, counter, reply or guard failure ends
 the RPC sequence. Do not retry or unload. The pending-transaction check
-cannot establish that every posted write has arrived. Keep the DMA page
-and its mapping pinned even after bus mastering is off. No release after
+cannot establish that every posted write has arrived. Keep all DMA pages
+and mappings pinned even after bus mastering is off. No release after
 device DMA has been validated.
 
-Before a port binding, establish exclusive ownership since a fresh target
-boot, check the physical port table's initial state and correlate one
-isolated link transition with the expected tag and unique MAC. The next
-checks are a single offload-disabled LIF, its readback and a physical
-port binding. Packet tests still need measured ingress tags, a reply
-through the FreeBSD stack and isolation and firewall checks on copper
-and SFP+.
+Packet tests still need measured ingress tags, a reply through the
+FreeBSD stack and isolation and firewall checks on copper and SFP+.
