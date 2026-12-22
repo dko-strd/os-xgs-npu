@@ -5,7 +5,7 @@
     driver     octep_tx2_offer and companions (lab only)
     platforms  xgs1ul, xgs1ul_4x80, xgs2u, xgs2ub
     hardware   XGS 4500r1 under SFOS and OPNsense 26.7
-    state      Port1 ARP, IPv6 neighbor discovery, TCP/UDP and local PF verified in bounded sessions
+    state      Port1 ARP, IPv6 neighbor discovery, TCP/UDP, 802.1Q and local PF in bounded tests
 
 ## XGS 4500r1 under SFOS
 
@@ -78,6 +78,29 @@ status. Only status 1 sets `marvell_ready` to true. This describes one check in 
 driver. It says nothing about the mailbox, link state or packet delivery. The `driver` field
 stays null because TX2 still requires separate lab modules. Only the offline modes include
 scratch data. The separate native survey below reads BAR0.
+
+### Passive verification from a Git checkout
+
+On the isolated appliance, run the [checkout verifier](../../install/verify.sh)
+from the repository root with Python 3.9 or later available.
+
+    sh install/verify.sh
+
+Since `f984b8cd` this copy selects the TX2 check only when
+[board.sh](../../src/opnsense/scripts/xgs/board.sh) exits with status 2 and prints
+`4500r1 octeontx2 nodriver`. A supported assembly such as the XGS 3300
+keeps its existing checks. The installed verifier has no TX2 probe.
+
+The check requires host planar `AMDA0209-0002`, distinct from the NPU
+board file `AMDA0203-0002`. It rejects a competing `177d:a300` or
+`11ab:7080` endpoint and uses the live PCI probe above. Look for the
+VSEC status byte, an absent VSEC or an unconfirmed identity or read.
+The verifier loads no module and makes no port assignments.
+
+**Expect exit 1 on this path even after a successful PCI read.**
+The verifier cannot certify the front ports for production. It reports
+CPU temperature separately. The [offline regression](../../tools/test-tx2-verify.py)
+uses simulated SMBIOS and PCI replies and runs with `python3 tools/test-tx2-verify.py`.
 
 ## XGS 4500r1 live boot on 2026-12-18
 
@@ -971,6 +994,20 @@ control-plane values do not prove packet delivery.
 Do not treat 65535 as usable capacity. The SoC agent in Build 576
 calculates the unicast field before updating the total MAC field
 (`soc_agent_octeon.c`, lines 981–987).
+
+### VLANs and the next physical jack
+
+The [VID 100 test](../octeontx/tx2-lab.md#physical-vlan-tests-on-port1)
+verified a 1500-byte IP MTU, byte-checked TCP and UDP over both IP
+versions and a PF block on the VLAN interface. The direct link also
+carried concurrent untagged traffic. Three frames on an unconfigured
+VID reached the port and were discarded before Ethernet input.
+
+The [handoff](../octeontx/tx2-lab.md#handoff-on-a-stopped-pf) keeps
+the first Port1 trial and the same firmware RPC ring pinned.
+Additional jacks need separate cable observations, four LIF calls
+and three independent ARP measurements each. The simulated wrap
+tests alone establish no additional physical binding.
 
 ## What is known without the hardware
 

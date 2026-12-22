@@ -9,6 +9,10 @@ verified cold IPv6 discovery from the peer and byte-checked TCP
 transfers of 256 KiB in both directions. The scope of the switch
 multicast filter still needs investigation.
 
+The [VID 100 test](#physical-vlan-tests-on-port1) then exercised a
+native vlan(4) child on the same copper jack, including TCP, UDP,
+both IP versions, a negative VID test and a local PF rule.
+
 On 2026-12-22 an isolated Linux peer received a 60-byte ARP reply from
 FreeBSD `oxp0` over the physical Port1 jack at 1 Gbit/s full duplex.
 Three separate requests confirmed the ingress tag `0x8446`. The NPU
@@ -45,7 +49,40 @@ the test host ran the same kernel. Check both again after every boot.
 | Kernel source commit | `12334a596709d195acb73f0f069da82c570a3d84` |
 | Source `sys` tree | `199dcdc17578f46a708bf89ff743a683733c675a` |
 
-Start at the repository root with only the recorded source archive there
+### Building the complete lab set
+
+On the matching FreeBSD guest, start at a clean checkout with the
+verified archive. The [build wrapper](../../contrib/octep_tx2/build-lab.sh)
+uses a fresh extraction and checks the guest kernel digest, release,
+headers, CTF, strong imports and stamps. The output must be a new
+directory. The script does not install or load modules.
+
+    sh contrib/octep_tx2/build-lab.sh src-12334a596709.tar.gz build-tx2
+
+Keep the output and the printed digest on the development computer.
+Check the digest of `SHA256SUMS` against the console and then verify
+its contents from inside that directory. Check `SOURCES.sha256` from
+the corresponding fork root. For example, on the development computer
+with the directory next to the checkout, use
+
+    (cd ../build-tx2 && sha256sum SHA256SUMS && sha256sum -c SHA256SUMS)
+    sha256sum -c ../build-tx2/SOURCES.sha256
+
+The first native run on 2026-12-22 flagged `memcpy` and `memset` as
+missing. On this exact kernel, `nm -D` lists both with type `i` and
+`readelf --dyn-syms` identifies global IFUNCs. The corrected wrapper
+verified and exported all 21 targets in a single KVM boot. A fixture
+with a local `t` symbol in place of a kernel export fails the check.
+The targets include mutually exclusive drivers and diagnostic modules.
+Never load the directory as a set.
+
+### Individual builds and simulated tests
+
+The development host can run the [portable suite](../../tools/test-tx2-c.py)
+with `python3 tools/test-tx2-c.py --cc clang --sanitize`. Both GCC and
+Clang passed all 30 cases present at the first VLAN milestone.
+For manual checks inside the FreeBSD guest, start at the repository
+root with only the recorded source archive there
 and a fresh extraction directory. The [source helper](../../contrib/npuep/fetch-sources.sh)
 reuses an existing `sys` directory without checking its contents.
 
@@ -55,14 +92,14 @@ reuses an existing `sys` directory without checking its contents.
     test ! -e "$DST"
     NONET=1 SRCPOOL="$PWD" DST="$DST" sh contrib/npuep/fetch-sources.sh
     mkdir -m 700 build-tx2
-    for name in sdp map frame nwa ports offer reply discover attrs queue rings lif rpc flight \
-        link open link-state storage run send duplex linear cursor filter; do
-        cc -std=c11 -O2 -Wall -Wextra -Werror "tools/test-tx2-$name.c" -o "build-tx2/test-$name"
-        "./build-tx2/test-$name"
+    for source in tools/test-tx2-*.c; do
+        out=build-tx2/$(basename "$source" .c)
+        cc -std=c11 -O2 -Wall -Wextra -Werror "$source" -o "$out"
+        "$out"
     done
     nm -D /boot/kernel/kernel > build-tx2/exports
     for name in offer reply nwa attrs check layout buffers service calls link binding program \
-        trial cycle filter; do
+        trial cycle filter slots fabric net; do
         SYSDIR="$DST/sys" sh contrib/octep_tx2/build.sh "$name"
         m="contrib/octep_tx2/octep_tx2_$name.ko"
         uname -v | cmp - "$m.kernel"
@@ -546,6 +583,90 @@ Both runs reported zero FIFO drops, all 16 OQs stopped, IDLE, drain
 and busdma synchronization. The PCI command returned to `0x0002`.
 The post-add audit accounted for 1117 slots including all three drops.
 
+## Handoff on a stopped PF
+
+The 2026-12-22 Port1 session had ended and its addresses and interface
+had been removed. The original, renamed trial interface stayed down.
+No new SDP negotiation, SWITCH_INIT, LO setup or page mapping was needed.
+
+1. Recheck the global multicast idle and drop indicators as above and
+   the direct peer link. From the same boot, run `.p1_audit=1` and
+   require `ready=1`. The two reads of all eight descriptors by
+   [slots](../../contrib/octep_tx2/octep_tx2_slots.c) agreed. The
+   first five had the registered page, flags 2 and lengths 232, 14,
+   0, 14 and 0. The final three were zero. There was no read of the
+   interrupt distributor.
+2. With the released, checked owner, load the matching
+   [fabric module](../../contrib/octep_tx2/octep_tx2_fabric.c).
+   The retained LIF readback in host RAM ended in LE16 `0x000a`.
+   The target writes only the first 12 of these 14 bytes
+   (`usfp_rh.ko`, `lif_fpop_read` at 0xc884–0xc8ec). A subsequent
+   empty entry must have all 12 defined bytes clear. Permit the
+   two flag bytes only when the previous confirmed readback retained
+   them. An initial empty LIF still requires all 14 bytes clear.
+3. Within the audit interval, `.jack_take=1` transferred ownership
+   once. The previous window cannot run again. The new owner preserved
+   the five receipts and the measured binding. The queue packet count
+   stayed at `0x4044ae`. A `.jack_sense=1` query reported link mask 1
+   and 1000 Mbit/s. These observations preceded any second LIF.
+
+Only the untagged handoff module accesses the original cycle layout.
+The [net module](../../contrib/octep_tx2/octep_tx2_net.c) has its own
+1518-byte frame buffers and distinct FIFO and ifnet symbols. Its
+`.net_check` rechecks the parked rings, the last RX memory, the LO
+ring and the link. Run it only on an isolated peer after the two
+independent target checks. Each check is for one session on the
+current jack. All numbers used as jack IDs below start at 1.
+
+## Physical VLAN tests on Port1
+
+The first hardware test of the optional single-tag path used
+`bf813275` and the preceding handoff. On the isolated peer, create
+one 802.1Q child with VID 100, a /30 IPv4 link and a /64 IPv6 link.
+Keep forwarding, router advertisements and default routes disabled.
+Use a different subnet on the untagged parent. Configure a static
+child on FreeBSD before releasing the packet loop. The example uses
+documentation prefixes. The previous untagged lab peer still applies.
+
+    sysctl dev.octep_tx2.0.net_check=1
+    sysctl dev.octep_tx2.0.net_status
+    sysctl dev.octep_tx2.0.net_run=1 >net.log 2>&1 &
+    # Wait for oxp0 to attach with carrier down.
+    ifconfig oxp0 up
+    ifconfig oxp0.100 create
+    ifconfig oxp0.100 up
+    sysctl dev.octep_tx2.0.net_go=1
+    # Require carrier up and active=1 phase=4.
+    ifconfig oxp0.100 inet 198.51.100.1/30
+    ifconfig oxp0.100 inet6 -ifdisabled
+    ifconfig oxp0.100 inet6 2001:db8:100::1/64
+
+The peer used address 2 on both subnets. It received 6/6 echoes of
+1472 IPv4 payload bytes with DF and 6/6 echoes of 1452 IPv6 bytes.
+An empty IPv6 neighbor cache produced a multicast solicitation and
+a matching advertisement. Each IP version also passed the 256 KiB
+TCP and single-datagram UDP payload checks described above.
+
+| Test | Result on the direct cable |
+|---|---|
+| Three broadcast ARPs on VID 100, three on unconfigured VID 101, three more on VID 100 | 3, 0, 3 replies. The parent recorded three new input drops. The child recorded six new arrivals. |
+| Local PF blocking incoming IPv4 echo requests on `oxp0.100` only | PF counted 20 packets and 1680 bytes. No IPv4 replies. IPv6 passed 4/4. Restoring disabled PF with no rules or states restored IPv4 to 4/4. |
+| Concurrent IPv4 echoes with DF and 1472-byte payloads after clearing both neighbor entries | 50/50 on `oxp0` and 50/50 on `oxp0.100`. |
+
+End the session with `.net_halt=1`, wait for the background process
+and check `.net_status` and the PCI command. The controller audited
+832 slots, including the three deliberate drops, delivered 829
+frames, and retired all 702 sends. The final packet count was
+`0x40476c`. All 16 OQs stopped, idle, master-off, drain and sync
+were confirmed and PCI command was `0x0002`. Remove the VLAN child,
+delete the parent address, bring the parent down, then issue
+`.net_release=1`. Verify that only the earlier closed trial remains.
+
+This session had a 240-second upper bound and one cabled jack. It
+does not validate inter-jack isolation, 802.1ad, dynamic trunk changes,
+or OPNsense rule generation. The [guest test](../../contrib/octep_tx2/tests/vlan/README.md)
+describes the other restrictions, including untagged multicast on a trunk.
+
 ## Stop conditions
 
 The claim consumes its opportunity before the store and blocks further
@@ -567,5 +688,5 @@ device DMA has been validated.
 
 Physical tests still need measured bindings on the other eleven jacks
 including all four SFP+ ports, repeatability after a fresh target boot,
-VLAN handling, routing, isolation, OPNsense firewall enforcement,
+multi-port VLAN handling, routing, isolation, OPNsense firewall enforcement,
 reboot persistence and sustained traffic.
