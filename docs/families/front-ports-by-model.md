@@ -13,8 +13,9 @@ fallbacks against it.
 in the lab are the same assembly, `AMDA0202-0004`, system version `3300r1`, and report revisions 17
 and 09. A table keyed on the revision named one of them and not the other. Nothing here reads it.
 
-**Only the XGS 3300 and the XGS 136 have been run.** Every other row is what the code does on that
-model, from the vendor's board file, not something seen working on it. What was run, 2026-10-21:
+**The first-boot port table has been tested on the XGS 3300 and the XGS 136.** For the other
+models the table gives the assignments the code would make from the vendor's board files.
+The following checks ran on 2026-10-21.
 
 | | XGS 136 | first XGS 3300 | second XGS 3300 |
 |---|---|---|---|
@@ -64,13 +65,17 @@ the boot hook.
 
 ## The models without a driver
 
-The table above is the two families with a driver. Every other model of the range - OCTEON TX2 and its
-98XX, TOPAZ and GR - is in `models.py`'s `KNOWN` too, by the host's system version, and has no port
-table at all: no driver of this project's makes an interface for it, and nothing assigns one. Its ports
-are on the site only, from the vendor's board file (`tools/device_facts.py`, `NODRIVER`), and
+The table above covers the two families with an installable driver. Every other model of the range -
+OCTEON TX2 and its 98XX, TOPAZ and GR - is in `models.py`'s `KNOWN` too, by the host's system
+version. First boot assigns no ports on these models. The site lists the sockets from the vendor's
+board file (`tools/device_facts.py`, `NODRIVER`), and
 `tools/test-models.py` holds that the site gives them no interface and no tag. `KNOWN` also carries the
 two families' models, so that `models.py --json` can say, beside the assembly, which model the system
 version names: a mismatch is printed, and the assembly is taken.
+
+In the [XGS 4500r1 lab tests](../octeontx/tx2-lab.md) on 2026-12-22, a separate TX2
+module created `oxp0` for Port1. On the XGS 3300 `oxp0` is F1. The installer and the
+first-boot table still have no TX2 port assignments.
 
 ## What changes on each model
 
@@ -84,7 +89,7 @@ version names: a mismatch is printed, and the assembly is taken.
   were counted as the interfaces were made: the same names, and a port whose interface is not made
   leaves its number empty instead of renaming the ports after it (the review's O3).
 - **The first boot's assignment** names every port as the table does, and gives the internet to Port2
-  on the OCTEON TX family and Port1 on the ARMADA family, as on the two appliances run here - unless
+  on the OCTEON TX family and Port1 on the ARMADA family, as on the XGS 3300 and XGS 136 - unless
   the model's chassis prints WAN beside another socket, and the table gives the model its own
   (`WAN_OF_MODEL` in `models.py`). **The XGS 87 and 87w take Port2 (2026-11-22)**: their chassis is
   printed `1/LAN`, `2/WAN`, `3/DMZ` and `4`, and until then their WAN was Port1, the socket printed

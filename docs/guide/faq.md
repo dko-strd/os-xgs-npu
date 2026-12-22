@@ -5,10 +5,15 @@ Short answers, each with the page that says it in full.
 
 ## Which appliances does it run on?
 
-The XGS 136 and the XGS 3300 have been run here, and everything on this site was measured on them.
+The XGS 136 and the XGS 3300 have been run here with the drivers the installer supplies.
 Every other model of their two families - the XGS 87, 107, 116, 126 and 138, and the XGS 2100, 2300
 and 3100 - installs, and is marked **added, untested**: its ports come from the vendor's board files,
-and no such appliance has been here to test on. The larger families have no driver yet.
+and no such appliance has been here to test on.
+
+~~Everything on this site was measured on those two models.~~
+The **XGS 4500r1** carried IPv4 and IPv6 traffic through Port1 in
+[isolated lab tests](../octeontx/tx2-lab.md) on 2026-12-22. The installer still supplies
+no production driver for the larger families.
 [Every model](https://npuforge.org/devices/), and [what works on each](what-works.md).
 
 Whatever the model, the coprocessor runs the software of the appliance's last vendor install, and

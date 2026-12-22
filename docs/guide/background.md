@@ -43,7 +43,7 @@ Linux-only, so the usual answer is that the hardware is e-waste.
 It is not. The coprocessor is a whole computer that boots its own Linux from its own eMMC, and it
 is sitting there waiting to be told a host is present.
 
-> **Scope.** Two appliances have been on the bench, and they are not the same silicon. On the
+> **Scope.** The original two appliances on the bench use different silicon. On the
 > **XGS 136** (AMDA0201, Marvell CN9131, ARMADA family) all fourteen front ports carry traffic. On
 > the **XGS 3300** (AMDA0202, Cavium OCTEON TX CN83XX) the management link is up and pings, the
 > handshake completes, the host programs SDP datapath rings, and traffic now crosses **in both
@@ -57,8 +57,10 @@ is sitting there waiting to be told a host is present.
 > the coprocessor without the host, and IPsec runs through the coprocessor's engine under the
 > kernel's own offload contract, both below; and the path through the host carries one stream at
 > 755 to 797 Mbit/s and four at 947 to 967. What is still not there: every frame that crosses the
-> host is copied once each way, into an mbuf on receive and into the ring's buffer on transmit. Four further
-> families are described from the vendor's own tables with **no hardware at all**; see
+> host is copied once each way, into an mbuf on receive and into the ring's buffer on transmit.
+> ~~Four further families are described from the vendor's own tables with **no hardware at all**.~~
+> On 2026-12-22 the **XGS 4500r1** (OCTEON TX2) carried traffic in both directions on
+> [Port1 in the lab](../octeontx/tx2-lab.md). The installer supplies no TX2 driver. See
 > [Families](families-and-hardware.md#-families), where every row says which is
 > which. Values for untested assemblies are carried in the tree and marked as untested wherever
 > they appear.

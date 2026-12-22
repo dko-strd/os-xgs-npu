@@ -6,9 +6,8 @@ the coprocessor says about its own board, and from the host's memory, and each f
 hand at the loader. This page is for an owner with any XGS that has a coprocessor: what the driver
 will use on your board, where the number comes from, and what has been measured.
 
-**Only the XGS 3300 (OCTEON TX) and the XGS 136 (ARMADA) have been measured.** Everything else in the
-tables below is what the code will do on other boards of the same family; it has not been run on
-them.
+**These limits were measured on the XGS 3300 (OCTEON TX) and the XGS 136 (ARMADA).** For the
+other boards of those families the tables below give the values the code would use.
 
 ## Where the numbers come from
 
@@ -113,8 +112,10 @@ The driver says on every boot which it used and why:
 |---|---|---|---|
 | OCTEON TX | `177d:a300` | the 1US boards, AMDA0202: XGS 2100, 2300, 3100, 3300 | yes - measured on the XGS 3300 |
 | ARMADA | `11ab:7080` | AMDA0200 XGS 87/107, AMDA0201 XGS 126/136, AMDA0208 XGS 116 | yes - measured on the XGS 136 |
-| OCTEON TX2, TX2 98XX | `177d:b200`, `177d:b100` | the larger boards | no driver here yet |
+| OCTEON TX2, TX2 98XX | `177d:b200`, `177d:b100` | the larger boards | these offload limits have not been tested |
 | GR, TOPAZ | none | boards without a coprocessor | nothing here applies |
 
-Which family the 1UL boards (AMDA0203, XGS 4300/4500) and the 88-138 generation belong to has not
-been read off a board; the driver that attaches is the answer.
+On the XGS 4500r1 the host [reported `177d:b200`](octeon-tx2.md#measured-on-the-x86-host),
+confirming OCTEON TX2 on that 1UL appliance. The [Port1 lab tests](../octeontx/tx2-lab.md)
+ran with offload disabled. The XGS 4300 has yet to be tested here.
+The family of the 88-138 generation has yet to be read off a board.

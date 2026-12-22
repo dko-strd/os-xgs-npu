@@ -68,7 +68,7 @@ at a glance which families can be worked on and which can only be described.
 |---|---|---|---|---|---|
 | ARMADA | **XGS 136** | `usfp` 1.9 MB | 4 platforms, both BSPs | complete | all fourteen ports carry traffic; board powered off, work deferred |
 | OCTEON TX | **XGS 3300** | `usfp` 2.9 MB, two builds | `xgs1us`, both BSPs | complete, plus a 591 MB image of the running v22.0.2 | ports raise and link, the control plane works in both facilities, and traffic crosses in both directions - frames leave a front port for a machine off the appliance, and frames entering a copper panel port arrive on a FreeBSD interface with that port's own address. The 88E6193X is programmed, all eight copper ports run at a gigabit, and the SFP cages' lasers are enabled over the CPLD |
-| OCTEON TX2 | none | `usfp` 6.8 MB, symbols and DWARF | 4 platforms | the v21 BSP rootfs, holding the `octtx2` fast path and its `OCTEONTX2` module tree; none from a running board | described only |
+| [OCTEON TX2](octeon-tx2.md) | **XGS 4500r1** | `usfp` 6.8 MB, symbols and DWARF | 4 platforms | the v21 BSP rootfs, holding the `octtx2` fast path and its `OCTEONTX2` module tree | [Port1 carried traffic both ways](../octeontx/tx2-lab.md) in the lab. No installable TX2 driver. |
 | OCTEON TX2 98XX | none | `usfp` 6.9 MB, symbols and DWARF, distinct binary | both BSPs | the v21 BSP rootfs, holding the `octtx2-98xx` fast path and its `OCTEONTX2-98XX` module tree; none from a running board | described only |
 | GR | none | not applicable | none | not applicable | no coprocessor exists |
 | TOPAZ | none | not applicable | none | not applicable | no coprocessor exists |
@@ -77,11 +77,9 @@ Two things follow that are easy to miss.
 
 **The fast path binaries carry full symbols and DWARF.** Most of what this project knows about the
 OCTEON TX control plane was recovered from one of them rather than from source, and the same
-method applies to the two families nobody here has hardware for. Reading TX2 is not blocked on
-buying a board. Verifying anything about it is: desk work can go as far as the binaries and no
-further, and this repository claims nothing for a family it has not run. OCTEON TX is the
-demonstration - the hardware is here, the binaries were read, and the reading was still wrong in
-places until a measurement said so.
+method applies to both TX2 families. The first TX2 notes came from the vendor's files. On 2026-12-22
+the XGS 4500r1 confirmed the [Port1 tag](octeon-tx2.md#first-physical-arp-reply) in packets
+received by FreeBSD. The separate TX2 98XX family still has no hardware here.
 
 ### Which copy of a file is being read, and why it matters
 
@@ -120,7 +118,7 @@ GPL drop when the claim is about how something is written, and name the release 
 BSP copy has already produced one published error, and a v22 source drop twenty maintenance builds
 behind the board is the standing explanation for anything the board does that the source does not.
 
-**U-Boot is held for all nine platforms**, which is the whole XGS line, not only the two appliances on
-the bench. The per-platform launchers in `etc/sophos/dp_startup.conf` and the `usfp_startup_*.sh`
+**U-Boot is held for all nine platforms** across the XGS line.
+The per-platform launchers in `etc/sophos/dp_startup.conf` and the `usfp_startup_*.sh`
 scripts are held with them, and they are the clearest statement of how the vendor configures each
 family that exists anywhere - clearer than the source, because they are the version that ships.

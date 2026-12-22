@@ -20,7 +20,7 @@ on.
 |---|---|---|---|---|---|---|
 | [ARMADA](../families/armada.md) | `11ab:7080` | `xgsdt1`, `xgsdt2-116`, `xgsdt2-126136`, `xgsdt2-138` | `npuep` | yes | **XGS 136** | **all 14 front ports** |
 | [OCTEON TX](../families/octeon-tx.md) | `177d:a300` | `xgs1us` | `octep` | yes | **XGS 3300** | **all 12 front ports** |
-| [OCTEON TX2](../families/octeon-tx2.md) | `177d:b200` | `xgs1ul`, `xgs1ul_4x80`, `xgs2u`, `xgs2ub` | none | no | no | nothing - documented only |
+| [OCTEON TX2](../families/octeon-tx2.md) | `177d:b200` | `xgs1ul`, `xgs1ul_4x80`, `xgs2u`, `xgs2ub` | lab modules only | in the lab | **XGS 4500r1** | ~~nothing - documented only~~ [Port1 carried IPv4 and IPv6 traffic](../octeontx/tx2-lab.md) on 2026-12-22 |
 | [OCTEON TX2 98XX](../families/octeon-tx2-98xx.md) | `177d:b100` | shares the TX2 platforms | none | no | no | nothing - documented only |
 | [TOPAZ](../families/topaz.md) | `Atom C11` in `/proc/cpuinfo` | - | ~~not needed~~ none | - | no | no coprocessor exists |
 | [GR](../families/gr.md) | `Atom` **and** `P69` | `AMDA0004-*` | ~~not needed~~ none | - | no | no coprocessor exists; FreeBSD support of its switch not known |
@@ -54,10 +54,11 @@ switch in it - see [docs/families/](../families/) for each one.
 
 ## 🖥️ Hardware
 
-Two appliances, running OPNsense 26.7 on FreeBSD 15.1:
+These appliances have run OPNsense 26.7 on FreeBSD 15.1.
 
 - **Sophos XGS 136** - assembly AMDA0201, Marvell CN9131, ARMADA family, 14 ports. All fourteen
-  carry traffic. - **Sophos XGS 3300** - assembly AMDA0202-0004, Cavium OCTEON TX CN83XX, 12 panel
+  carry traffic.
+- **Sophos XGS 3300** - assembly AMDA0202-0004, Cavium OCTEON TX CN83XX, 12 panel
   ports - of which ten are ports of an on-board 88E6193X switch and only two attach to the
   coprocessor directly, see [the family
   page](../families/octeon-tx.md#how-the-ports-are-actually-wired) - plus a host-side Intel
@@ -65,6 +66,9 @@ Two appliances, running OPNsense 26.7 on FreeBSD 15.1:
   host drives SDP datapath rings, traffic crosses in both directions, and the front ports are
   ordinary FreeBSD interfaces - up to twelve of them, one per front port, each with that port's own
   address.
+- **Sophos XGS 4500r1** - OCTEON TX2. In an isolated live session FreeBSD exchanged TCP and
+  UDP data with a peer through Port1 at a negotiated 1 Gbit/s. The installer provides no
+  production driver for this family.
 
 Everything below in this section is about the XGS 136 and the ARMADA reset tables.
 
