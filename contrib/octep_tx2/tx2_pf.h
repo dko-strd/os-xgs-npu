@@ -31,12 +31,29 @@
 #include "tx2_iommu.h"
 #include "tx2_offer.h"
 
+/* Match the live parent before sharing results between lab stages. */
+#define TX2_LAB_ABI             0x45000002U
+
 struct tx2_lab {
+	uint32_t abi;
 	struct tx2_offer offer;
 	bus_dma_tag_t tag;
 	uint64_t bar[3];
 	int pcie, msix, aer, sec, pasid;
 	int checked;
+	/*
+	 * Publish only complete results under sc->lock. Owners are pinned
+	 * after an attempt. A later stage never owns an earlier allocation.
+	 */
+	const struct tx2_nwa_init *ports;
+	const struct tx2_attr_set *attrs;
+	struct tx2_link_state *link;
+	struct tx2_arena *arena;
+	struct tx2_rpc *rpc;
+	struct tx2_rings *rings;
+	struct tx2_datapath *dp;
+	struct tx2_transport *transport;
+	struct tx2_backend *backend;
 };
 #endif
 

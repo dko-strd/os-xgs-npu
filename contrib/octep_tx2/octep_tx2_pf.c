@@ -373,6 +373,7 @@ tx2_attach(device_t dev)
 	error = tx2_lab_prepare(sc);
 	if (error != 0)
 		goto fail;
+	sc->lab.abi = TX2_LAB_ABI;
 	device_printf(dev, "SDP lab build, empty AMD translation domain, no ring claimed\n");
 #endif
 	error = tx2_add_sysctls(sc);

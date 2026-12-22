@@ -105,6 +105,10 @@ tx2_sysctl_getattrs(SYSCTL_HANDLER_ARGS)
 	error = attrs.attempted ? EALREADY : tx2_previous_init(sc);
 	if (error == 0)
 		error = tx2_attrs_once(&attrs, &ports, &ops, sc);
+	if (error == 0 && attrs.valid) {
+		sc->lab.ports = &ports;
+		sc->lab.attrs = &attrs;
+	}
 	sx_xunlock(&sc->lock);
 	return (error);
 }

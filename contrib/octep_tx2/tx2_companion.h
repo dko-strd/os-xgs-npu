@@ -45,7 +45,8 @@ tx2_claimed_pf(void)
 	if (sc == NULL || sc->dev != dev || sc->bar0 == NULL || sc->bar4 == NULL)
 		return (NULL);
 	sx_slock(&sc->lock);
-	match = !sc->stopping && sc->state.ready && sc->lab.offer.accepted &&
+	match = !sc->stopping && sc->lab.abi == TX2_LAB_ABI &&
+	    sc->state.ready && sc->lab.offer.accepted &&
 	    sc->state.ring_ctl == TX2_CLAIM_CTL && sc->lab.tag != NULL;
 	sx_sunlock(&sc->lock);
 	if (!match)
