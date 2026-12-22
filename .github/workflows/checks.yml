@@ -537,6 +537,9 @@ jobs:
       - name: The XGS 4500's read-only PCI probe
         run: python3 tools/test-tx2-probe.py
 
+      - name: The XGS 4500's diagnostic-only verification result
+        run: python3 tools/test-tx2-verify.py
+
       - name: The XGS 4500's portable queue and firmware protocol tests
         run: python3 tools/test-tx2-c.py
 

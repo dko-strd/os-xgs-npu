@@ -24,6 +24,10 @@
 #   sh /usr/local/opnsense/scripts/npuctl/verify.sh
 #   sh install/verify.sh            (from a checkout)
 #
+# In a checkout the XGS 4500r1 gets a passive PCI diagnostic only.
+# There is no production driver check for its front ports. Exit 1 even
+# when the PCI read succeeds, independently of the CPU temperature.
+#
 # Exit 0 if everything a firewall needs is true, 1 otherwise.
 
 pass=0
@@ -55,6 +59,20 @@ echo "== the appliance =="
 printf '  %s\n' "$(uname -sr)"
 printf '  %s\n' "$(opnsense-version 2>/dev/null || echo 'opnsense-version unavailable')"
 printf '  board: %s / %s\n' "$(kenv smbios.planar.maker 2>/dev/null)" "$(kenv smbios.planar.product 2>/dev/null)"
+# The installed copy has no checkout tools. Consult the same board gate
+# as install.sh in the checkout, without its offline fixture overrides.
+# A driven assembly (including the XGS 3300) always takes precedence.
+here=$(CDPATH='' cd -P "$(dirname "$0")" 2>/dev/null && pwd -P)
+installed=$(CDPATH='' cd -P /usr/local/opnsense/scripts/npuctl 2>/dev/null && pwd -P)
+tx2=0
+if [ "${here##*/}" = install ] && [ "${here}" != "${installed}" ] && [ -e "${here}/../.git" ]; then
+    board_rc=0
+    board=$(unset XGS_PLANAR_SERIAL XGS_SYSTEM_PRODUCT XGS_SYSTEM_VERSION
+        /bin/sh "${here}/../src/opnsense/scripts/xgs/board.sh" 2>/dev/null) || board_rc=$?
+    if [ "$board_rc" = 2 ] && [ "$board" = "4500r1 octeontx2 nodriver" ]; then
+        tx2=1
+    fi
+fi
 # The model by its assembly number and the board's revision, never its serial number: this output
 # is meant to be pasted where anyone can read it. Two boards of one model can differ (issue 736).
 # The model's family and name are kept for the management port's section below; a model models.py
@@ -62,7 +80,10 @@ printf '  board: %s / %s\n' "$(kenv smbios.planar.maker 2>/dev/null)" "$(kenv sm
 model_family=""
 model_name=""
 set -- $(python3 /usr/local/opnsense/scripts/xgs/models.py 2>/dev/null)
-if [ $# -ge 3 ]; then
+if [ "$tx2" = 1 ]; then
+    printf '  model: XGS 4500, system version 4500r1, board revision %s\n' \
+        "$(kenv -q smbios.planar.version 2>/dev/null || echo unknown)"
+elif [ $# -ge 3 ]; then
     model_family=$2
     model_name=$(echo "$3" | tr _ ' ')
     printf '  model: %s, assembly %s, board revision %s\n' "${model_name}" "$1" \
@@ -82,8 +103,6 @@ set --
 # commit, and says so where the file differs from that commit's - compared by digest, as git would store
 # it, not by git diff, which writes the checkout's index when the file's times have moved. Anything else
 # - a copy taken elsewhere, a tree git cannot read - is unknown.
-here=$(CDPATH='' cd -P "$(dirname "$0")" 2>/dev/null && pwd -P)
-installed=$(CDPATH='' cd -P /usr/local/opnsense/scripts/npuctl 2>/dev/null && pwd -P)
 version=
 if [ -n "${here}" ] && [ -n "${installed}" ] && [ "${here}/${0##*/}" = "${installed}/verify.sh" ]; then
     version=$(/usr/local/bin/python3 -c '
@@ -328,6 +347,41 @@ heartbeat() {
     fi
 }
 
+if [ "$tx2" = 1 ]; then
+    echo
+    echo "== OCTEON TX2, XGS 4500r1, passive PCI check =="
+    # The measured host planar differs from the NPU board file. Keep the
+    # raw serial, PCI listing and command errors out of this public report.
+    # live() checks product and version again, requires one b200 PF and
+    # reads only PCI configuration. Its driver field is a policy default.
+    if ! python3 -IB -c '
+import re
+import runpy
+import sys
+
+root = sys.argv[1]
+models = runpy.run_path(root + "/src/opnsense/scripts/xgs/models.py")
+probe = runpy.run_path(root + "/tools/tx2_probe.py")
+serial = probe["output"]("/bin/kenv", "-q", "smbios.planar.serial")
+if models["assembly_of"](serial) != "AMDA0209-0002":
+    sys.exit("unconfirmed host planar")
+print("  info  Host planar AMDA0209-0002. The NPU board file is AMDA0203-0002.")
+pci = probe["output"](probe["PCICONF"], "-l")
+other = (r"\b(?:chip=0x(?:a300177d|708011ab)|vendor=0x177d\s+device=0xa300|"
+         r"vendor=0x11ab\s+device=0x7080)\b")
+if re.search(other, pci, re.I):
+    sys.exit("conflicting PCI endpoint")
+data = probe["live"]()
+status = data["status_byte"]
+print("  info  One 177d:b200 physical function. " +
+      ("VSEC 0x00a3 absent." if status is None else "VSEC 0x00a3 status byte %#04x." % status))
+' "${here}/.." 2>/dev/null; then
+        note "TX2 identity or PCI read unconfirmed. Check the host model, endpoint and PCI access."
+    fi
+    info "The Marvell VSEC byte cannot establish Sophos firmware readiness."
+    bad "This checkout has no production driver check for the XGS 4500r1 front ports."
+else
+# The installed drivers keep their existing endpoint and health checks.
 /usr/sbin/pciconf -l 2>/dev/null |
     grep -qE 'chip=0x708011ab|vendor=0x11ab[[:space:]]+device=0x7080' && armada=1
 octeontx=0
@@ -584,6 +638,7 @@ if [ "$armada" = 1 ]; then
     fi
 fi
 
+fi # end of the driver checks
 chain=0
 
 echo
@@ -726,6 +781,10 @@ fi
 echo
 echo "== summary =="
 printf '  %d passed, %d failed, %d worth a look\n' "$pass" "$fail" "$warn"
+if [ "$tx2" = 1 ]; then
+    echo "  XGS 4500r1 front-port operation remains unverified."
+    exit 1
+fi
 if [ "$chainfail" -gt 0 ]; then
     echo "  This appliance does not currently have working front ports."
     exit 1
