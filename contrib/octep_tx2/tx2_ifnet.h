@@ -12,6 +12,14 @@
 
 #include "tx2_ports.h"
 
+#ifdef TX2_VLAN
+/* The untagged Port1 experiment can still be pinned on this boot. */
+#define tx2_ifnet_attach	tx2_vlan_ifnet_attach
+#define tx2_ifnet_link		tx2_vlan_ifnet_link
+#define tx2_ifnet_rx		tx2_vlan_ifnet_rx
+#define tx2_ifnet_detach	tx2_vlan_ifnet_detach
+#endif
+
 struct tx2_ifnet;
 
 /*
@@ -23,7 +31,7 @@ struct tx2_ifnet;
  * ready verifies current transport health, isolation, the measured binding
  * and its active, unique MAC even when administratively down. admin gates
  * delivery in both directions. A failed enable still requires a safe disable.
- * send must copy the whole untagged frame (zero padded, no FCS) before it
+ * send must copy the whole Ethernet frame (zero padded, no FCS) before it
  * returns success. No pointer into the port may be retained by the backend.
  *
  * drain runs unlocked and may sleep. On success no link or RX callback is

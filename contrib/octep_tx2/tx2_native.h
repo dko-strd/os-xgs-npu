@@ -12,6 +12,18 @@
 
 #include "tx2_ifnet.h"
 
+#ifdef TX2_VLAN
+/* Do not resolve a 1518-byte FIFO operation to a pinned 1514-byte KLD. */
+#define tx2_native_attach	tx2_vlan_native_attach
+#define tx2_native_enable	tx2_vlan_native_enable
+#define tx2_native_link		tx2_vlan_native_link
+#define tx2_native_rx		tx2_vlan_native_rx
+#define tx2_native_take		tx2_vlan_native_take
+#define tx2_native_stop		tx2_vlan_native_stop
+#define tx2_native_detach	tx2_vlan_native_detach
+#define tx2_native_status	tx2_vlan_native_status
+#endif
+
 #define TX2_NATIVE_DEPTH        32U
 
 struct tx2_native_frame {
