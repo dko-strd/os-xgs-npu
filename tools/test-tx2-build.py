@@ -22,7 +22,7 @@ KERNEL = 'FreeBSD 15.1-RELEASE-p1 stable/26.7-n283674-12334a596709 SMP'
 KERNEL_HASH = '1cf340786b61bebc12a65556b416007baceefd8cfcb4f3750910e5243c9d8994'
 SOURCE_HASH = '19d3ada82cc0088c71e0dd5a55477e465ecd01396f9122d361b67cc889626626'
 TARGETS = ('base pf offer reply nwa attrs check layout buffers service calls link binding '
-           'held program trial cycle filter slots fabric net').split()
+           'held program trial cycle filter slots fabric net lan').split()
 
 # Run the actual source helper and build.sh. The stand-ins know nothing
 # about the wrapper's temporary directory layout. Never call host make.

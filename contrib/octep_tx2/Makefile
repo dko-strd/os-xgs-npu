@@ -6,7 +6,11 @@
 # text; removing them infringes the author's copyright.
 
 CFLAGS+=	-g -gdwarf-4
-.if defined(TX2_NET_TEST)
+.if defined(TX2_LAN_TEST)
+KMOD=	octep_tx2_lan
+CFLAGS+=	-DTX2_OFFER_TEST -DTX2_COMPANION -DTX2_DATA -DTX2_BUFFERS -DTX2_PACKET_NWA -DTX2_VLAN -DTX2_RUNNING_GET
+SRCS=	octep_tx2_lan.c tx2_iommu.c tx2_native.c tx2_ifnet.c
+.elif defined(TX2_NET_TEST)
 KMOD=	octep_tx2_net
 CFLAGS+=	-DTX2_OFFER_TEST -DTX2_COMPANION -DTX2_DATA -DTX2_BUFFERS -DTX2_PACKET_NWA -DTX2_VLAN
 SRCS=	octep_tx2_net.c tx2_iommu.c tx2_native.c tx2_ifnet.c

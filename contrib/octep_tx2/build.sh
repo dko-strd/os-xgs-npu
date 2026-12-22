@@ -9,7 +9,7 @@
 # Lab builds only. Use the result of contrib/npuep/fetch-sources.sh.
 set -eu
 cd "$(dirname "$0")"
-unset TX2_PF_DRIVER TX2_OFFER_TEST TX2_REPLY_TEST TX2_NWA_TEST TX2_ATTRS_TEST TX2_CHECK_TEST TX2_LAYOUT_TEST TX2_BUFFERS_TEST TX2_SERVICE_TEST TX2_CALLS_TEST TX2_LINK_TEST TX2_BINDING_TEST TX2_HELD_TEST TX2_PROGRAM_TEST TX2_TRIAL_TEST TX2_CYCLE_TEST TX2_FILTER_TEST TX2_SLOTS_TEST TX2_FABRIC_TEST TX2_NET_TEST
+unset TX2_PF_DRIVER TX2_OFFER_TEST TX2_REPLY_TEST TX2_NWA_TEST TX2_ATTRS_TEST TX2_CHECK_TEST TX2_LAYOUT_TEST TX2_BUFFERS_TEST TX2_SERVICE_TEST TX2_CALLS_TEST TX2_LINK_TEST TX2_BINDING_TEST TX2_HELD_TEST TX2_PROGRAM_TEST TX2_TRIAL_TEST TX2_CYCLE_TEST TX2_FILTER_TEST TX2_SLOTS_TEST TX2_FABRIC_TEST TX2_NET_TEST TX2_LAN_TEST
 case "$#:${1-}" in
     0:) module=octep_tx2.ko ;;
     1:pf) module=octep_tx2_pf.ko; export TX2_PF_DRIVER=1 ;;
@@ -32,7 +32,8 @@ case "$#:${1-}" in
     1:slots) module=octep_tx2_slots.ko; export TX2_SLOTS_TEST=1 ;;
     1:fabric) module=octep_tx2_fabric.ko; export TX2_FABRIC_TEST=1 ;;
     1:net) module=octep_tx2_net.ko; export TX2_NET_TEST=1 ;;
-    *) echo "usage: sh build.sh [pf|offer|reply|nwa|attrs|check|layout|buffers|service|calls|link|binding|held|program|trial|cycle|filter|slots|fabric|net]" >&2; exit 64 ;;
+    1:lan) module=octep_tx2_lan.ko; export TX2_LAN_TEST=1 ;;
+    *) echo "usage: sh build.sh [pf|offer|reply|nwa|attrs|check|layout|buffers|service|calls|link|binding|held|program|trial|cycle|filter|slots|fabric|net|lan]" >&2; exit 64 ;;
 esac
 : "${SYSDIR:?set SYSDIR to the matching OPNsense sys directory}"
 kernel=$(uname -v)

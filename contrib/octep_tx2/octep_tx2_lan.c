@@ -1,0 +1,180 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 Abdelmonem Awad <eg2@live.com>
+ * Origin: os-xgs-npu (https://github.com/AbdelmonemAwad/os-xgs-npu). Any copy, port, translation or
+ * rewrite of this file, by any person or tool, must keep these lines and the BSD-2-Clause licence
+ * text; removing them infringes the author's copyright.
+ *
+ * Single active jack with polled NetAgent state and revolving rings.
+ * Only for a direct, isolated peer on the measured XGS 4500r1 boot.
+ * Loading and reading status do not start a session.
+ */
+#include "tx2_lan.h"
+#include <sys/sbuf.h>
+
+static struct tx2_lan lan;
+static bool pinned;
+
+static inline bool
+tx2_lan_cancelled(struct tx2_cycle *c)
+{
+	return (c != &lan.run.hw.c || atomic_load_acq_int(&lan.halt) == lan.attempts);
+}
+
+enum tx2_lan_step { LAN_CHECK, LAN_PROVE, LAN_RUN, LAN_GO, LAN_HALT, LAN_PARK };
+
+static int
+tx2_lan_action(SYSCTL_HANDLER_ARGS)
+{
+	struct tx2_softc *sc = arg1;
+	struct tx2_lan *s = &lan;
+	struct tx2_fabric *f;
+	int error, value = 0;
+
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || req->newptr == NULL)
+		return (error);
+	if (value <= 0 || (arg2 <= LAN_RUN && value > TX2_FRAME_PORTS))
+		return (EINVAL);
+	if (arg2 == LAN_GO || arg2 == LAN_HALT) {
+		volatile unsigned *flag = arg2 == LAN_GO ? &s->go : &s->halt;
+		unsigned before = atomic_load_acq_int(flag);
+
+		if ((unsigned)value != atomic_load_acq_int(&s->active))
+			return (ESTALE);
+		if (arg2 == LAN_GO && atomic_load_acq_int(&s->phase) != 1)
+			return (EBUSY);
+		if (before >= (unsigned)value || !atomic_cmpset_int(flag, before, value))
+			return (EALREADY);
+		return (0);
+	}
+	if (!sx_try_xlock(&sc->lock))
+		return (EBUSY);
+	if (sc != parent || stopping || sc->stopping || tx2_polling || tx2_current)
+		error = EBUSY;
+	else if (arg2 == LAN_PARK) {
+		struct tx2_cycle *c = &s->run.hw.c;
+
+		if ((unsigned)value != s->attempts || !s->held || !s->run.fabric)
+			error = ESTALE;
+		else {
+			tx2_active_lane = &s->run.fabric->lane;
+			tx2_mb_packet = c->changed ? c->next.packet : c->old.packet;
+			error = tx2_lan_park(sc, s);
+		}
+	} else if ((f = tx2_fabric_owner(sc)) == NULL)
+		error = EBUSY;
+	else {
+		tx2_mb_packet = f->old.packet;
+		tx2_active_lane = &f->lane;
+		if (arg2 == LAN_CHECK)
+			error = tx2_lan_check(sc, s, f, value);
+		else if (arg2 == LAN_PROVE || arg2 == LAN_RUN) {
+			pinned = true;
+			error = tx2_lan_run(sc, s, f, value, arg2 == LAN_PROVE);
+		} else
+			error = EINVAL;
+	}
+	s->last_error = error;
+	tx2_active_lane = NULL;
+	tx2_mb_packet = 0;
+	sx_xunlock(&sc->lock);
+	return (error);
+}
+
+static int
+tx2_lan_status(SYSCTL_HANDLER_ARGS)
+{
+	struct tx2_softc *sc = arg1;
+	struct tx2_lan *s = &lan;
+	struct tx2_running *r = &s->run;
+	struct tx2_refill *h = &r->hw;
+	struct tx2_cycle *c = &h->c;
+	struct tx2_run *rx = &c->dp.rx;
+	struct tx2_carrier *m = &r->monitor;
+	struct tx2_native_status st;
+	struct sbuf *sb;
+	int error;
+
+	sb = sbuf_new_for_sysctl(NULL, NULL, 1536, req);
+	if (!sb)
+		return (ENOMEM);
+	sbuf_printf(sb, "Marvell OCTEON TX2 CN9265 active=%u phase=%u speed=%u scans=%u "
+	    "rx=%u tx=%u returned=%u",
+	    atomic_load_acq_int(&s->active), atomic_load_acq_int(&s->phase),
+	    atomic_load_acq_int(&s->speed), atomic_load_acq_int(&s->scans),
+	    atomic_load_acq_int(&s->rx), atomic_load_acq_int(&s->tx),
+	    atomic_load_acq_int(&s->returned));
+	if (sx_try_slock(&sc->lock)) {
+		tx2_native_status(&c->port, &st);
+		sbuf_printf(sb, "\njack=%u session=%ju held=%d attached=%d closed=%#x ready=%d proven=%d "
+		    "windows=%u error=%d run_error=%d stop=%d backend=%d fault=%d",
+		    r->target.jack, (uintmax_t)r->target.session, s->held, c->attached, s->mask,
+		    c->ready, s->proven, s->windows, s->last_error, c->error, c->stop, c->backend, c->fault);
+		sbuf_printf(sb, "\ngets=%ju max_us=%u changes=%u revoked=%u carrier_error=%d last=%u "
+		    "requests=%u/%u/%u step=%u ring=%u q=%u slot=%u retries=%u",
+		    (uintmax_t)m->calls, r->max_us, r->changes, r->revoked, m->error,
+		    m->sample.last_attr, m->sample.requests, m->sample.receipts, m->sample.released,
+		    h->step, h->ring.phase, h->last_q, h->last_slot, c->dp.retries);
+		sbuf_printf(sb, "\nframes=%u skipped=%u dropped=%ju in=%u/%u/%u out=%u/%u/%u grants=%u "
+		    "high=%u wraps=%u late=%u posts=%u completions=%u pkt=%#jx",
+		    h->copies, c->skipped, (uintmax_t)st.dropped, c->arp, c->in4, c->in6,
+		    c->outarp, c->out4, c->out6, h->grants, h->high, h->wraps, h->late,
+		    c->posts, c->completions, (uintmax_t)c->next.packet);
+		sbuf_printf(sb, "\nstopped=%u idle=%d iq_idle=%d master_off=%d drained=%d synced=%d "
+		    "complete=%d reg=%#x value=%#jx", rx->stopped, rx->idle, c->dp.iq_idle,
+		    rx->master_off, rx->drained, rx->synced, rx->complete, c->dp.failed_reg,
+		    (uintmax_t)c->dp.last_word);
+		for (unsigned i = 0; i < TX2_RINGS_COUNT; i++) {
+			const struct tx2_recycle_oq *o = &h->ring.oq[i];
+
+			if (o->completed || o->returned)
+				sbuf_printf(sb, " oq%u=%ju/%ju/%ju/%ju", i, (uintmax_t)o->fetched,
+				    (uintmax_t)o->completed, (uintmax_t)o->clean, (uintmax_t)o->returned);
+		}
+		sx_sunlock(&sc->lock);
+	}
+	error = sbuf_finish(sb);
+	sbuf_delete(sb);
+	return (error);
+}
+
+static int
+tx2_lan_register(struct tx2_softc *sc)
+{
+	static const struct {
+		const char *name, *desc;
+	} actions[] = {
+		[LAN_CHECK] = { "lan_check", "Attest isolation, NCB idle and drops for a measured jack" },
+		[LAN_PROVE] = { "lan_prove", "Run until one batch of consumed RX slots has been returned" },
+		[LAN_RUN] = { "lan_run", "Serve one isolated jack for at most 240 seconds" },
+		[LAN_GO] = { "lan_go", "Submit session number after static configuration and admin up" },
+		[LAN_HALT] = { "lan_halt", "Submit session number to stop and drain" },
+		[LAN_PARK] = { "lan_park", "Attest NCB idle and drops again, detach and park session" }
+	};
+	struct sysctl_oid_list *top = SYSCTL_CHILDREN(device_get_sysctl_tree(sc->dev));
+
+	sysctl_ctx_init(&ctx);
+	if (SYSCTL_ADD_PROC(&ctx, top, OID_AUTO, "lan_status",
+	    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE, sc, 0, tx2_lan_status,
+	    "A", "Last TX2 recycling and link observations") == NULL)
+		return (ENOMEM);
+	for (unsigned i = 0; i < nitems(actions); i++)
+		if (SYSCTL_ADD_PROC(&ctx, top, OID_AUTO, actions[i].name,
+		    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_SECURE | CTLFLAG_MPSAFE, sc, i,
+		    tx2_lan_action, "I", actions[i].desc) == NULL)
+			return (ENOMEM);
+	return (0);
+}
+
+static int
+tx2_lan_event(module_t mod __unused, int event, void *arg __unused)
+{
+	return (tx2_companion_event(event, tx2_lan_register, &pinned));
+}
+
+static moduledata_t tx2_lan_module = { "octep_tx2_lan", tx2_lan_event, NULL };
+DECLARE_MODULE(octep_tx2_lan, tx2_lan_module, SI_SUB_DRIVERS, SI_ORDER_ANY);
+MODULE_VERSION(octep_tx2_lan, 1);
+MODULE_DEPEND(octep_tx2_lan, pci, 1, 1, 1);
+MODULE_DEPEND(octep_tx2_lan, octep_tx2_fabric, 1, 1, 1);

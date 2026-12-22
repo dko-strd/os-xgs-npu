@@ -17,6 +17,11 @@
 #include "tx2_data.h"
 #ifdef TX2_PACKET_NWA
 static uint64_t tx2_mb_packet;
+#ifdef TX2_RUNNING_GET
+static bool tx2_polling;
+static int tx2_running_guard(struct tx2_softc *);
+static inline bool tx2_running_expired(void);
+#endif
 #endif
 
 /* The boot sequence requires the untouched SDP acknowledgement.
@@ -27,6 +32,10 @@ static inline int
 tx2_mb_counter(struct tx2_softc *sc)
 {
 #ifdef TX2_PACKET_NWA
+#ifdef TX2_RUNNING_GET
+	if (tx2_polling)
+		return (tx2_running_guard(sc));
+#endif
 	return (tx2_data_pkt(sc, tx2_mb_packet));
 #else
 	return (tx2_data_ack(sc));
@@ -93,6 +102,10 @@ tx2_mb_store(struct tx2_softc *sc, unsigned off, uint32_t value, uint32_t expect
 	bus_space_barrier(X86_BUS_SPACE_MEM, sc->page[3].handle, 0, PAGE_SIZE,
 	    BUS_SPACE_BARRIER_READ | BUS_SPACE_BARRIER_WRITE);
 	valid = bus_read_8(sc->bar0, TX2_SCRATCH) == TX2_EXPECTED_SCRATCH;
+#ifdef TX2_RUNNING_GET
+	if (tx2_polling && tx2_running_expired())
+		valid = false;
+#endif
 	if (valid) {
 		bus_space_write_4(X86_BUS_SPACE_MEM, sc->page[3].handle, off, value);
 		bus_space_barrier(X86_BUS_SPACE_MEM, sc->page[3].handle, 0, PAGE_SIZE,
