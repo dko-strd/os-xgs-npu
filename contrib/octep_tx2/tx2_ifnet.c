@@ -216,6 +216,25 @@ tx2_init(void *arg)
 		(void)tx2_admin(arg);
 }
 
+#ifdef TX2_RUNNING_GET
+/* Like if_init(), but propagate a refused configuration to the owner.
+ * Check identity even when the administrator left the port down.
+ */
+int
+tx2_ifnet_reinit(struct tx2_ifnet *p)
+{
+	if_t ifp;
+
+	if (p == NULL || (ifp = p->ifp) == NULL)
+		return (EINVAL);
+	if (if_getsoftc(ifp) != p || !IS_DEFAULT_VNET(if_getvnet(ifp)) ||
+	    (if_getflags(ifp) & IFF_DYING) || if_getaddrlen(ifp) != ETHER_ADDR_LEN ||
+	    if_getlladdr(ifp) == NULL || memcmp(if_getlladdr(ifp), p->mac, ETHER_ADDR_LEN))
+		return (EPERM);
+	return (tx2_admin(p));
+}
+#endif
+
 static int
 tx2_ioctl(if_t ifp, u_long cmd, caddr_t data)
 {

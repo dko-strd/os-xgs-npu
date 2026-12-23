@@ -14,6 +14,7 @@
 
 #if defined(TX2_RUNNING_GET)
 #define tx2_ifnet_attach	tx2_lan_ifnet_attach
+#define tx2_ifnet_reinit	tx2_lan_ifnet_reinit
 #define tx2_ifnet_link		tx2_lan_ifnet_link
 #define tx2_ifnet_rx		tx2_lan_ifnet_rx
 #define tx2_ifnet_detach	tx2_lan_ifnet_detach
@@ -60,6 +61,9 @@ struct tx2_ifnet_ops {
  */
 int tx2_ifnet_attach(struct tx2_ifnet **, const struct tx2_port_bindings *,
     unsigned, const uint8_t [6], const struct tx2_ifnet_ops *, void *);
+#ifdef TX2_RUNNING_GET
+int tx2_ifnet_reinit(struct tx2_ifnet *);
+#endif
 int tx2_ifnet_link(struct tx2_ifnet *, bool, unsigned);
 int tx2_ifnet_rx(struct tx2_ifnet *, const uint8_t *, size_t);
 int tx2_ifnet_detach(struct tx2_ifnet **);

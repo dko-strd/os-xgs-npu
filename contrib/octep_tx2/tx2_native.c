@@ -252,6 +252,12 @@ tx2_native_enable(struct tx2_native *b, sbintime_t deadline)
 	if (error != 0)
 		return (error);
 	mtx_lock(&p->lock);
+#ifdef TX2_RUNNING_GET
+	if (p->status.suspended) {
+		mtx_unlock(&p->lock);
+		return (EALREADY);
+	}
+#endif
 	if (p->status.stopped || p->deadline != 0)
 		error = EALREADY;
 	else if (deadline <= sbinuptime())
@@ -410,6 +416,95 @@ tx2_native_take(struct tx2_native *b, struct tx2_native_frame *out)
 	return (error);
 }
 
+/* The normal init path observes ready() failure and clears RUNNING.
+ * The port mutex nests outside the FIFO mutex in stack callbacks.
+ */
+static int
+tx2_native_quiet(struct tx2_native_private *p)
+{
+	if (p->ifp == NULL || if_getsoftc(p->ifp) != p->port)
+		return (ENXIO);
+	if_init(p->ifp, p->port);
+	return ((if_getdrvflags(p->ifp) & IFF_DRV_RUNNING) ||
+	    if_getlinkstate(p->ifp) != LINK_STATE_DOWN || if_getbaudrate(p->ifp) != 0 ? EBUSY : 0);
+}
+
+#ifdef TX2_RUNNING_GET
+int
+tx2_native_suspend(struct tx2_native *b)
+{
+	struct tx2_native_private *p;
+
+	if (b == NULL || (p = b->state) == NULL)
+		return (EINVAL);
+	mtx_lock(&p->lock);
+	if (!p->status.attached || p->status.stopped || p->status.suspended || !p->deadline) {
+		mtx_unlock(&p->lock);
+		return (EALREADY);
+	}
+	p->generation++;
+	p->deadline = 0;
+	p->status.suspended = true;
+	p->status.enabled = p->status.admin = false;
+	tx2_native_flush(p);
+	mtx_unlock(&p->lock);
+	return (tx2_native_quiet(p));
+}
+
+int
+tx2_native_resume(struct tx2_native *b, const struct tx2_frame_port *port,
+    const uint8_t mac[6], sbintime_t deadline)
+{
+	struct tx2_native_private *p;
+	char name[IFNAMSIZ];
+	if_t ifp;
+	int error;
+
+	if (b == NULL || (p = b->state) == NULL || p->ifp == NULL || port == NULL || mac == NULL)
+		return (EINVAL);
+	if (!tx2_native_same(p, port, mac))
+		return (EPERM);
+	/* Resolve the original name in this VNET and retain the original
+	 * ifnet reference throughout. Never adopt a replacement interface.
+	 */
+	snprintf(name, sizeof(name), "oxp%u", port->jack - 1);
+	ifp = ifunit_ref(name);
+	if (ifp == NULL)
+		return (ENXIO);
+	error = ifp == p->ifp ? 0 : EPERM;
+	if_rele(ifp);
+	if (error || (error = tx2_native_unique(p)))
+		return (error);
+	mtx_lock(&p->lock);
+	if (!p->status.suspended || p->status.stopped)
+		error = EALREADY;
+	else if (!p->status.attached || p->status.enabled || p->status.admin || p->status.link ||
+	    p->status.queued || p->deadline || (if_getdrvflags(p->ifp) & IFF_DRV_RUNNING) ||
+	    if_getlinkstate(p->ifp) != LINK_STATE_DOWN || if_getbaudrate(p->ifp))
+		error = EBUSY;
+	else if (deadline <= sbinuptime())
+		error = ETIMEDOUT;
+	else {
+		p->generation++;
+		p->deadline = deadline;
+		p->status.suspended = false;
+		p->status.enabled = true;
+	}
+	mtx_unlock(&p->lock);
+	if (error)
+		return (error);
+	error = tx2_ifnet_reinit(p->port);
+	if (!error) {
+		mtx_lock(&p->lock);
+		error = tx2_native_guard(p);
+		mtx_unlock(&p->lock);
+	}
+	if (error && tx2_native_suspend(b))
+		return (EIO);
+	return (error);
+}
+#endif
+
 int
 tx2_native_stop(struct tx2_native *b)
 {
@@ -419,15 +514,13 @@ tx2_native_stop(struct tx2_native *b)
 		return (EINVAL);
 	mtx_lock(&p->lock);
 	p->status.stopped = true;
+#ifdef TX2_RUNNING_GET
+	p->status.suspended = false;
+#endif
 	p->status.enabled = p->status.admin = false;
 	tx2_native_flush(p);
 	mtx_unlock(&p->lock);
-	if (p->ifp == NULL || if_getsoftc(p->ifp) != p->port)
-		return (ENXIO);
-	/* The normal init path observes ready() failure and clears RUNNING. */
-	if_init(p->ifp, p->port);
-	return ((if_getdrvflags(p->ifp) & IFF_DRV_RUNNING) ||
-	    if_getlinkstate(p->ifp) != LINK_STATE_DOWN || if_getbaudrate(p->ifp) != 0 ? EBUSY : 0);
+	return (tx2_native_quiet(p));
 }
 
 int
