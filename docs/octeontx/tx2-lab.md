@@ -763,6 +763,61 @@ directly. The Port1 MTU, MAC and STATE 1 each completed with one
 receipt and one release. MAC readback matched. The first 24 STATE
 and KSETTINGS GETs completed with all front jacks down.
 
+### Port1 after a fresh start
+
+The peer observed a link drop and recovery at 1000 Mbit/s full duplex
+on moving from management to Port1. Both change masks were 1. The
+second series of 24 GETs showed autonegotiation and 1000/full. The
+STATE 3 receipt completed the fourth SET. All three LIF RPCs completed
+on poll 1. The read returned MTU 1500, the expected address, flags
+`0x0a` and DF 0. The host retained 35 mapped regions, 33058 pages,
+70 translation table pages, 65536 RX entries and 115/115 verified
+configuration stores.
+
+The target CSR utility rejected an unindexed `SDPX_RX_ERR_TYPE`
+lookup. This is the per-ring `SDP()_R()_ERR_TYPE` register. The
+SDK's `CAVM_SDPX_RX_ERR_TYPE(a,b)` requires the SDP and ring indices.
+For ring 0 the read was `txcsr -q -a0 -b0 SDPX_RX_ERR_TYPE`.
+It returned zero before the trial and only bit 35 (`PORT_DIS`) after
+the stop. A single truncated UART result was discarded. Comparing
+the complete expected word on the target with `grep -cx` gave two
+independent matches. The host audited all 16 rings separately.
+
+* The peer observed ARP requests at 4, 356 and 708 ms, received the
+  60-byte reply and entered REACHABLE. The initiating ping received
+  no ICMP response in this ARP-only trial. Three requests were
+  consumed on OQ14, with length 134 and Ethernet offset 82. The
+  additional IPv4 frame arrived on OQ2 this time, previously OQ13.
+  The stopped trial again reported one output error at the interface
+  and zero backend rejections. IQ0 advanced to `0x404007`.
+* The subsequent native window delivered 6/6 DF echoes from the peer
+  and 4/4 from FreeBSD with 1472-byte payloads. Round-trip means were
+  0.974 and 1.073 ms respectively. Interface counters were 11 RX
+  (15200 bytes), 12 TX (15260 bytes), no errors. OQ1, OQ13 and OQ14
+  accounted for six, four and one frames. All 12 posts completed and
+  the packet statistic reached `0x404013`. Both stops showed all 16
+  OQs disabled, idle, drained and synchronized, PCI command `0x0002`.
+* The second audit accepted all 11 frames. Both LO descriptor reads
+  matched. The [fabric module](../../contrib/octep_tx2/octep_tx2_fabric.c)
+  at `ea571bc1` took ownership with five receipts and retained flag
+  bytes 10. The VLAN-capable driver verified the parked Port1 state.
+  Port2 setup completed three SETs with three receipts and releases.
+  Only Port1 was linked before the move.
+
+### Returning to a measured jack
+
+On a parked PF with no pending jack, move the same isolated peer
+between two already measured jacks. Verify the independent link
+transition. Use `.jack_sense` with the destination number and require
+exactly that link at the peer's full-duplex speed. Supply the observed
+speed in Mbit/s to `.jack_reselect`. The [selection check](../../contrib/octep_tx2/tx2_lan_ports.h)
+requires both bindings and the complete LIF bank from the same NPU
+boot. It checks the original observation and a second 13-GET scan.
+Only the selected jack changes. The next stopped memory audit retains
+the previous packet source. No SET, RPC or queue start is involved.
+The [portable tests](../../tools/test-tx2-jacks.c) exercise both
+directions with simulated bindings. Hardware reselection remains untested.
+
 ## Experimental ring reuse and carrier polling
 
 The [lan companion](../../contrib/octep_tx2/octep_tx2_lan.c) was
