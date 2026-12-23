@@ -1,11 +1,11 @@
-<!-- reviewed: 2026-12-22 -->
+<!-- reviewed: 2026-12-23 -->
 # OCTEON TX2 - Marvell CN9xxx
 
     PCI id     177d:b200   (VF 177d:b203)
     driver     octep_tx2_offer and companions (lab only)
     platforms  xgs1ul, xgs1ul_4x80, xgs2u, xgs2ub
     hardware   XGS 4500r1 under SFOS and OPNsense 26.7
-    state      Port1 ARP, IPv6 neighbor discovery, TCP/UDP, 802.1Q and local PF in bounded tests
+    state      Port1 and Port2 ARP, IPv6 discovery, TCP/UDP, 802.1Q and local PF in bounded tests
 
 ## XGS 4500r1 under SFOS
 
@@ -30,7 +30,8 @@ seven SoC ports. The status in `/sys/kernel/nwa_pports/status` was 1 (ports crea
 | PortF3 | pport_l5 | 3 |
 | PortF4 | pport_l4 | 2 |
 
-These are software interface indices. Only Port1 has a separately measured packet tag. The host
+These are software interface indices. Isolated ingress established packet tags
+`0x8446` for Port1 and `0x8546` for Port2 on the XGS 4500r1. The host
 bound all 16 enabled `177d:b203` virtual functions to `vfio-pci`. The NPU logged 16 rings for
 VF0, one per VFx and 16 VFs in its SDP negotiation. Assigning a VF to each jack would not
 reproduce the observed interface structure.
@@ -53,8 +54,9 @@ reproduce the observed interface structure.
   the later FreeBSD preflight was also zero.
 
 Keep the CN83XX probe restricted to `177d:a300`. On the XGS 4500r1 an
-isolated peer exchanged application data with FreeBSD on Port1 through
-the [TX2 lab driver](../octeontx/tx2-lab.md#port1-traffic-on-2026-12-22).
+isolated peer exchanged application data with FreeBSD on
+[Port1](../octeontx/tx2-lab.md#port1-traffic-on-2026-12-22) and
+[Port2](../octeontx/tx2-lab.md#port2-on-the-same-target) in separate sessions.
 Sustained traffic, SFP+ operation, port isolation and OPNsense firewall
 enforcement still need physical tests.
 
@@ -1006,8 +1008,10 @@ VID reached the port and were discarded before Ethernet input.
 The [handoff](../octeontx/tx2-lab.md#handoff-on-a-stopped-pf) keeps
 the first Port1 trial and the same firmware RPC ring pinned.
 Additional jacks need separate cable observations, four LIF calls
-and three independent ARP measurements each. The simulated wrap
-tests alone establish no additional physical binding.
+and three independent ARP measurements each. The Port2 setup on
+2026-12-23 crossed from LO slot 7 to slot 0 at sequence 9. On unplug
+Port1 retained 1000/full while reporting STATE 0. Treat the settings
+as negotiation history on a disconnected port.
 
 ## What is known without the hardware
 

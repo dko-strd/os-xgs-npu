@@ -1,5 +1,10 @@
 <!-- reviewed: 2026-12-23 -->
-# XGS 4500r1 Port1 lab runs through TCP and UDP
+# XGS 4500r1 native FreeBSD network tests
+
+On 2026-12-23 the [second copper jack](#port2-on-the-same-target)
+carried TCP and UDP over IPv4 and IPv6 on `oxp1`. Both Port1 and
+Port2 have independently measured packet tags. The two cable tests
+used one isolated peer. They do not establish inter-port isolation.
 
 On 2026-12-22 FreeBSD and an isolated peer exchanged TCP and UDP
 application data over IPv4 and IPv6 through one copper jack. A short
@@ -723,9 +728,8 @@ The reported speed of zero refers to the selected, empty Port2.
 The final cached state was `cable=1 pending=2 up=0x1 rpc=5 acked=0x1
 measured=1 pkt=0x40476c`. The PCI command remained `0x0002`. Only the
 closed `trial0` remained among the experimental interfaces. The PF and
-DMA mappings remain pinned for this boot. Port2 has **no confirmed
-packet tag, LIF binding or traffic result**. Its candidate tag is
-`0x8546` and the candidate LIF is 5.
+DMA mappings stayed pinned for that boot. Port2 remained a candidate
+until the [next day's cable move](#port2-on-the-same-target).
 
 * On this same boot, verify the state above, the stopped queues and
   the isolated peer. Do not repeat `.jack_take` or `.jack_prepare`.
@@ -812,6 +816,79 @@ independent matches. The host audited all 16 rings separately.
   Port2 setup completed three SETs with three receipts and releases.
   Only Port1 was linked before the move.
 
+### Port2 on the same target
+
+The isolated peer went down and came up again at 1000 Mbit/s full
+duplex. With no other jack connected, `.jack_sense=2` returned mask
+2. Both sets of 24 GETs had exactly 24 receipts and releases, with
+12-byte STATE and 20-byte KSETTINGS replies. The physical change did
+not clear the old port's settings.
+
+| Port | STATE before / after | Mbit/s before / after | Duplex before / after |
+|---|---|---|---|
+| Port1 | 1 / 0 | 1000 / 1000 | full / full |
+| Port2 | 0 / 1 | 0 / 1000 | unknown / full |
+
+The first validator stopped at AFTER with `ENOLINK`, before peer
+confirmation, the TX SET or any new RPC. A temporary readout of the
+pinned host records isolated the discrepancy to Port1. The
+[corrected check](../../contrib/octep_tx2/tx2_jacks.h) accepts retained
+1000/full on a previously acknowledged copper jack. A falling edge must
+match the prior settings. The scan records STATE changes on mask 3 and
+settings changes on mask 2. Only STATE contributes to the carrier mask.
+
+This boot used a temporary, boot-specific companion outside the driver.
+Its first preflight incorrectly required an empty DMA domain and stopped
+before adopting anything. The corrected preflight checked all 35 existing
+mappings, both complete scans, the three prior SET receipts, the previous
+11 RX frames, the stopped queue image and the five LO receipts. It copied
+the host record under the PF lock, retaining the original failure record.
+Only the PEER and TX steps remained after fresh link verification. No
+SET was replayed. On a fresh target use the corrected fabric module and
+the regular `.jack_moved=1000` path. The temporary handoff is neither
+required nor a general recovery procedure.
+
+| LO call | Command | Slot | Reply bytes | Last two read bytes as a little-endian word |
+|---|---|---|---|---|
+| 6 | 37, read LIF 5 before setup | 5 | 14 | 10 |
+| 7 | 3, add LIF | 6 | 0 | n/a |
+| 8 | 37, read back | 7 | 14 | 10 |
+| 9 | 5, associate port | 0 | 0 | n/a |
+
+Each reply arrived on the first poll. All four showed completion,
+bus mastering off, drain and CPU synchronization. Call 9 crossed the
+eight-slot ring boundary. The counters reached 9 and the acknowledged
+mask was 3. No packet binding was inferred from the LIF number.
+
+The VLAN-capable net module from `87e79239` ran `.net_learn=2` after
+a fresh `.net_check=2`. Of five spaced 60-byte ARP requests from the
+peer, the first three completed the measurement on OQ14. All had tag
+`0x8546`, a matching sender and length 134. The host posted no packet
+and published measured mask 3 only after draining. A separate checked
+`.net_run=2` then created `oxp1`. The untagged parent used MTU 1500.
+
+* IPv4 DF echoes with 1472-byte payloads passed 4/4 in both directions.
+  The peer's initial IPv6 test lacked a route. After configuring its
+  lab address, two independent cold neighbor tests each observed three
+  outgoing solicitations and no advertisement. The latter left the
+  FreeBSD RX counter unchanged at 337. FreeBSD-initiated discovery
+  succeeded, followed by 3/3 echoes from FreeBSD and 4/4 from the peer,
+  both with 1452-byte IPv6 payloads.
+* Both endpoints verified every byte of 256 KiB TCP exchanges over
+  each IP version and of 1472-byte IPv4 and 1452-byte IPv6 UDP datagrams.
+* A temporary local PF rule on `oxp1` blocked 6/6 IPv4 echo requests
+  (504 bytes counted). IPv6 passed 4/4. Restoring the original disabled
+  PF with no rules or states restored IPv4 to 6/6. This exercised local
+  FreeBSD filtering. Forwarding through OPNsense still needs testing.
+* Concurrent IPv4 DF pings returned 50/50 on the parent and 50/50 on
+  VID 100, both with 1472-byte payloads. The child reported 51 input and
+  52 output packets with no errors or drops.
+* The stop accounted for 803 frames (4 ARP, 452 IPv4, 347 IPv6) and
+  701 completed posts, no skips or drops. The packet statistic was
+  `0x4042d0`. All 16 queues stopped, idle, drained and synchronized.
+  PCI command was `0x0002`. Address removal and admin down preceded
+  `.net_release=1`.
+
 ### Returning to a measured jack
 
 On a parked PF with no pending jack, move the same isolated peer
@@ -828,10 +905,10 @@ directions with simulated bindings. Hardware reselection remains untested.
 
 ## Experimental ring reuse and carrier polling
 
-The [lan companion](../../contrib/octep_tx2/octep_tx2_lan.c) was
-built in KVM. It was **never loaded on the appliance** during this
-session. The physical VLAN results above used the earlier single
-grant. The new path permits one active, measured jack. Other measured
+The [lan companion](../../contrib/octep_tx2/octep_tx2_lan.c) ran on
+the XGS 4500r1 at `f27646b9` on 2026-12-23. The VLAN results above
+used the earlier single grant. The LAN path permits one active,
+measured jack. Other measured
 interfaces remain stopped. Each active scan reads 12 NetAgent STATE
 attributes and the selected KSETTINGS. The mailbox request and
 receipt are writes. Each GET has a 50 ms budget. A full scan is
@@ -849,9 +926,59 @@ the probe. Verify completions and all shutdown fields including BME
 off. Repeat the global idle and drop checks, remove VLANs and addresses,
 bring the interface down and supply that session number to `.lan_park`.
 Require a successful audit and `proven=1` before attempting a longer
-`.lan_run`. The total window is bounded to 240 seconds. Hardware
-validation of active GETs, credit return, ring wraps and restart after
-parking is outstanding.
+`.lan_run`. The total window is bounded to 240 seconds.
+
+### Port2 filter and first credit return
+
+The stopped check showed 14 multicast slots and 17 MAC slots. With
+only the peer on Port2, `.lan_join=2` consumed a fresh `.lan_check=2`.
+This issued SET 0x49 once for the solicited-node address of the lab
+IPv6 endpoint. The eight-byte response carried marker 0x14 and rc 0.
+There was one post, one receipt and one release. Bus mastering stayed
+off. Neither promiscuous mode nor ALLMULTI was enabled. If testing
+`.lan_leave`, use the same checked jack, group and session owner.
+Do not also use the earlier Port1 filter companion on the same jack.
+
+After repeating the target checks and `.lan_check=2`, the first
+`.lan_prove=2` attached `oxp0` stopped and `oxp1` enabled. Only the
+latter went administratively up. After `.lan_go=1`, NetAgent reported
+1000 Mbit/s. A cold neighbor lookup from the peer captured one
+solicitation and one advertisement. A burst of 32 IPv4 DF echoes with
+1472 bytes returned 32 replies. The first grant returned exactly 32
+buffers on OQ1. There were 37 inputs, 44 completed sends and 286
+GETs across 22 scans. The stop reported 16 stopped, idle and drained,
+IQ idle, BME off, synchronized, complete, no error. After the second
+target observation, address removal and admin down, `.lan_park=1`
+detached both interfaces. It reported `proven=1` with packet statistic
+`0x4042fc`.
+
+### Port2 ring wraps and carrier recovery
+
+A fresh check, `.lan_run=2`, admin up and `.lan_go=2` restarted the
+same queues. The direct peer used no default route or forwarding.
+
+| Test | Result |
+|---|---|
+| 1472-byte IPv4 DF echo payloads, 5 ms spacing | 8320/8320 in 41.635 s, mean RTT 1.105 ms |
+| Concurrent 1452-byte IPv6 echo payloads | 50/50 |
+| FreeBSD admin down, then up | Published speed dropped to zero, 0/10 replies. A fresh scan restored 1000 Mbit/s and 10/10 replies. |
+| TCP with byte comparison on both ends | 8 MiB each way for IPv4 and again for IPv6 |
+| Disable the peer NIC without changing FreeBSD admin state | Carrier fell to zero while scans continued. It recovered at 1000/full. Both IP versions returned 50/50 full-MTU replies. |
+| MTU 1501 | Rejected with EINVAL. MTU stayed at 1500. |
+| Add a temporary IPv6 alias with a different solicited-node group | 4/4 replies with an empty neighbor cache. A third, unconfigured address produced no reply and three more input drops with no increase in packets delivered. |
+
+The stopped report showed 2054 GETs, 158 scans, two revocations,
+30370 copied frames and 30353 delivered, including 5 ARP, 19209 IPv4
+and 11139 IPv6. The 17 skipped frames include the down and negative
+control periods. Individual causes were not logged for all skips.
+The inactive interface stayed at zero packets during the payload tests.
+There were 945 credit grants for 30242 buffers and six full RX ring
+wraps. OQ4, OQ13 and OQ15 completed 8321, 11021 and 10879 frames.
+All 26035 posts completed, crossing the 2048-entry IQ twelve times.
+No late frames or backend drops were reported. The repeated stop and
+park checks passed, with `pkt=0x40a8af`, PCI command `0x0002` and both
+interfaces detached. This run does not establish line rate or continuous
+service across restarts.
 
 ## Stop conditions
 
@@ -872,7 +999,7 @@ cannot establish that every posted write has arrived. Keep all DMA pages
 and mappings pinned even after bus mastering is off. No release after
 device DMA has been validated.
 
-Physical tests still need measured bindings on the other eleven jacks
+Physical tests still need measured bindings on the other ten jacks
 including all four SFP+ ports, repeatability after a fresh target boot,
 multi-port VLAN handling, routing, isolation, OPNsense firewall enforcement,
 reboot persistence and sustained traffic.
