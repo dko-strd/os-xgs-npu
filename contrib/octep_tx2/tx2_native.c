@@ -289,7 +289,12 @@ tx2_native_update(struct tx2_native *b, unsigned mbps, const unsigned *expected)
 	mtx_lock(&p->lock);
 	if (error == 0)
 		error = tx2_native_guard(p);
-	if (generation != p->generation || !p->status.admin)
+	/* SIOCSIFFLAGS can clear IFF_UP before the admin callback advances
+	 * this generation. Require a fresh scan after that transition.
+	 */
+	if (generation != p->generation || !p->status.admin ||
+	    (expected && error == ENETDOWN && p->status.enabled && !p->status.stopped &&
+	    !(if_getflags(p->ifp) & (IFF_UP | IFF_DYING))))
 		error = EINPROGRESS;
 	if (error == 0 && mbps != 0)
 		p->status.link = true;
