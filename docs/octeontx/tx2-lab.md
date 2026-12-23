@@ -1251,6 +1251,59 @@ directions were idle. Drain and sync completed with PCI command
 on one trunk. Separate physical links and OPNsense-generated rules
 still need independent tests.
 
+### Retaining the interfaces between windows
+
+The [LAN companion](../../contrib/octep_tx2/octep_tx2_lan.c) now
+provides an opt-in `.lan_keep` for one isolated peer. On 2026-12-23
+the [guest tests](../../tools/tx2-ifnet-guest/README.md) verified
+suspend and resume with the same FreeBSD interface indices,
+generations, IPv4 addresses and VLAN children. The
+[portable tests](../../tools/test-tx2-keep.c) exercised all 4096
+port masks and simulated partial teardown. Neither test runs the
+physical DMA path.
+
+The final XGS 4500r1 test used a temporarily renamed `rk` build
+alongside the pinned companions. Only the normal first credit test
+ran. With `.rk_check=1`, `.rk_prove=1` and `.rk_go=1` the peer
+received 32/32 full-MTU IPv4 DF echoes on Port1. OQ5 recorded
+48 fetched, 32 completed, 32 cleaned and 32 returned. OQ14 recorded
+16/1/1/0. Four scans used 52 GETs with a maximum of 3838 µs. The
+driver counted 33 RX, 34 TX, 34 completions, one grant, no drops
+and `pkt=0x40e965`. All 16 rings stopped and both directions were
+idle. After independent target checks, address removal and admin
+down, `.rk_park=1` reached phase 6 with `held=0`, `proven=1`,
+drain and sync complete and PCI command `0x0002`. No `oxp`
+interface remained. The review changes to check invalidation,
+inventory preflight and fault reporting came after this run.
+
+**Pending physical test.** Keep the original measured peer on the
+starting jack. Require a proven credit return, at least two measured
+jacks, no pending move and the same isolation and NCB checks as for
+`.lan_multi`. Use the session numbers reported by this companion.
+
+1. With peer egress paused, run a new `.lan_check` for the starting
+   jack. Start `.lan_keep` with that jack in the background. Configure
+   the intended interfaces and submit `.lan_go` for that session.
+   Resume peer egress only in phase 4 after a fresh carrier report.
+2. Record the interface indices, addresses, VLANs and counters.
+   Pause peer egress, halt and verify idle, drain, sync and bus
+   mastering off. Leave the configuration in place. Repeat the
+   independent target checks before `.lan_park`. Require phase 6,
+   the full reserved mask and no fault. Other companions must
+   refuse the reserved PF.
+3. Repeat step 1 with a fresh session number and no address or
+   VLAN changes. Verify carrier, identity, per-session counter
+   deltas and the routing tests above. A failed resume before
+   hardware changes can leave the interfaces suspended. If held
+   with no fault, repeat the stop checks and park that session.
+4. To finish, pause peer egress, halt, check and park. Remove the
+   VLAN children and addresses and bring all parents down. Submit
+   `.lan_release` with the parked session number. The
+   [release checks](../../contrib/octep_tx2/tx2_keep.h) inspect
+   all remaining parents before detaching any of them. A partial
+   release cannot resume traffic. Keep the peer silent throughout.
+   Stop on a hardware error. The PF and its DMA arena remain pinned.
+
 ## Stop conditions
 
 The claim consumes its opportunity before the store and blocks further
