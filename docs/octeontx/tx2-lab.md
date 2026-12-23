@@ -5,8 +5,9 @@ All eight copper jacks on the XGS 4500r1 carried TCP and UDP over
 IPv4 and IPv6 in separate physical tests at 1 Gbit/s full duplex.
 By 2026-12-23 the host had measured the ingress tags for [Port1](#port1-after-a-fresh-start),
 [Port2](#port2-on-the-same-target) and [Ports 3 through 8](#ports-3-through-8-on-2026-12-23)
-on one NPU boot. One isolated peer moved between jacks. Simultaneous
-traffic and isolation between live ports remain untested.
+on one NPU boot. With [all eight interfaces administratively up](#eight-interfaces-and-one-live-cable),
+carrier followed the isolated peer from Port8 to Port1. Traffic and
+isolation between two live physical links remain untested.
 
 On 2026-12-22 FreeBSD and an isolated peer exchanged TCP and UDP
 application data over IPv4 and IPv6 through one copper jack. A short
@@ -912,7 +913,8 @@ boot. It checks the original observation and a second 13-GET scan.
 Only the selected jack changes. The next stopped memory audit retains
 the previous packet source. No SET, RPC or queue start is involved.
 The [portable tests](../../tools/test-tx2-jacks.c) exercise both
-directions with simulated bindings. Hardware reselection remains untested.
+directions with simulated bindings. The [live Port8 to Port1 move](#eight-interfaces-and-one-live-cable)
+later exercised reselection after parking.
 
 ## Experimental ring reuse and carrier polling
 
@@ -1052,6 +1054,89 @@ still `0x0002`.
 These untagged tests extend the measured mapping and payload checks.
 The physical VLAN and local PF tests above cover Port1 and Port2.
 
+## Eight interfaces and one live cable
+
+On 2026-12-23 from 17:36 to 17:41 local time, the XGS 4500r1 ran
+two sessions based on `5df9542e`. The matching OPNsense 26.7 KVM
+guest built 22 modules. All 33 C tests passed under GCC and Clang
+with sanitizers. Both ifnet guest modes passed. The measurements
+below came from the appliance.
+
+The older LAN module remained pinned. For this boot only, a copy of
+the [LAN companion](../../contrib/octep_tx2/octep_tx2_lan.c) used a
+different module name, `.mp_` controls and separate global native and
+ifnet symbols. Both modules shared one PCI function. A fresh build
+uses the regular `.lan_` controls, including `.lan_multi`. Never
+repeat a multicast join through another pinned owner.
+
+### Session 1 on Port8
+
+After `.mp_check=8`, `.mp_prove=8`, admin up and `.mp_go=1`,
+`ifconfig` read `1000baseT` full duplex through the driver's native
+ifmedia support. The peer received 32/32 IPv4 DF replies with
+1472-byte payloads. OQ7 reported 48 fetched,
+32 completed, 32 cleaned and 32 returned in one grant. Four scans
+used 52 GETs. The driver recorded 33 RX, 34 TX and `pkt=0x40b9a3`,
+then stopped and parked.
+
+### Session 2 from Port8 to Port1
+
+After `.mp_check=8` and `.mp_multi=8`, all eight interfaces went
+administratively up. Only one isolated peer was connected. The
+argument 8 selects the starting jack. With `.mp_go=2` the driver reported
+`selected=0xff admin=0xff carrier=0x80`. FreeBSD `ifconfig` showed
+`1000baseT` full duplex on `oxp7` and no carrier on the other seven.
+
+* Port8 repeated the cold neighbor test with 64/64 concurrent echoes
+  per family, 1472 bytes with IPv4 DF and 1452 with IPv6. Both ends
+  verified 256 KiB TCP transfers and full-size UDP payloads of 1472
+  and 1452 bytes in both directions.
+* Port8 and Port1 used distinct /30 documentation subnets. Assigning
+  an address to `oxp0` without carrier produced one output error.
+  The same test on the unplugged `oxp6` reproduced one output error
+  with zero packets sent or received.
+* Both ends saw the link fall and recover as the peer moved to Port1.
+  The [carrier mask](../../contrib/octep_tx2/tx2_panel.h) became
+  `0x01` with all eight interfaces up, without a new SET or restart.
+  Port1 returned 64/64 full-MTU IPv4 DF echoes. Taking `oxp0` down
+  changed admin to `0xfe` and carrier to zero. Bringing it up restored
+  `0xff` and `0x01` respectively, followed by 48/48 replies.
+
+FreeBSD PF started disabled with an empty ruleset. An inbound IPv4
+echo block on `oxp7` counted zero packets and Port1 replied 6/6.
+Moving the rule to `oxp0` produced 0/6 replies and counted six packets
+and 9000 bytes. Removing it restored 12/12 replies. PF ended disabled
+with an empty ruleset. This tested local filtering on the receiving
+interface.
+
+Both `oxp0` and `oxp7` had a VID 100 child. Concurrent tagged and
+untagged full-MTU IPv4 DF echoes on Port1 passed 64/64 each. The
+Port8 child stayed at zero packets. With `oxp0.100` down, untagged
+traffic passed 10/10 and ten tagged attempts produced no replies.
+The Linux peer reported send buffer errors during neighbor resolution.
+FreeBSD counted three input drops. The number of tagged frames on the
+wire is unknown. Bringing the child up restored 10/10 on each path.
+Both VLANs were destroyed before `.mp_halt=2`.
+
+| Stopped report | Observation |
+|---|---|
+| Carrier polling | 180 scans of 12 STATE and 8 KSETTINGS GETs, 3600 GETs total. Longest poll step 5193 µs. Five changes, two revocations. |
+| Receive | 1110 frames copied, 1105 delivered, five skipped. The VLAN test accounts for three skips. Two remain unexplained. |
+| RX / enqueued TX | `oxp0` 304 / 299, `oxp7` 801 / 697. All others zero. No native queue drops. |
+| Rings | 1001 buffers returned in 31 grants, no late frames. All 996 sends completed, `pkt=0x40bd87`. |
+
+All 16 queues stopped, idle and drained, with completion confirmed.
+After a second independent NCB check, address removal and admin down,
+`.mp_park=2` detached all eight interfaces. PCI command was `0x0002`.
+
+The same boot's `.r2_sense=1` and `.r2_reselect=1000` verified Port1
+with two scans. The report showed `sample=1 cable=1`, 33 RPCs as
+before, `acked=0xff`, eight measured bindings and 18 windows. The
+regular LAN owner had never joined the Port1 group on this boot.
+The older filter companion had never loaded on this boot. A fresh `.lan_check=1`
+and `.lan_join=1` produced one new receipt with `mc=14/17 used=0x2`
+and `set=1/1/1 len=8 ack=0x14 rc=0`.
+
 ## Stop conditions
 
 The claim consumes its opportunity before the store and blocks further
@@ -1073,6 +1158,6 @@ device DMA has been validated.
 
 Physical tests still need measured bindings on all four SFP+ ports,
 2.5 and 10 Gbit/s links, repeatable setup of all copper ports on a
-fresh target, simultaneous traffic, multi-port VLAN handling, routing,
-isolation, OPNsense firewall enforcement, reboot persistence and
-sustained traffic.
+fresh target, simultaneous traffic and VLANs on two cabled jacks,
+routing, isolation, OPNsense firewall enforcement, reboot persistence
+and sustained traffic.

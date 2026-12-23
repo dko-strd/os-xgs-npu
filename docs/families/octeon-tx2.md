@@ -5,7 +5,7 @@
     driver     octep_tx2_offer and companions (lab only)
     platforms  xgs1ul, xgs1ul_4x80, xgs2u, xgs2ub
     hardware   XGS 4500r1 under SFOS and OPNsense 26.7
-    state      Port1 through Port8 at 1 Gbit/s, one at a time. VLAN and local PF on Port1 and Port2.
+    state      Eight copper interfaces up together, one 1 Gbit/s peer. VLAN and local PF tested.
 
 ## XGS 4500r1 under SFOS
 
@@ -63,9 +63,11 @@ isolated peer exchanged TCP and UDP data with FreeBSD over IPv4 and
 IPv6 on [Port1](../octeontx/tx2-lab.md#port1-traffic-on-2026-12-22),
 [Port2](../octeontx/tx2-lab.md#port2-on-the-same-target) and
 [Ports 3 through 8](../octeontx/tx2-lab.md#ports-3-through-8-on-2026-12-23)
-in separate sessions at 1 Gbit/s full duplex. Higher link speeds,
-SFP+ operation, sustained simultaneous traffic, port isolation and
-OPNsense firewall enforcement still need physical tests.
+in separate sessions at 1 Gbit/s full duplex. A later
+[live cable move](../octeontx/tx2-lab.md#eight-interfaces-and-one-live-cable)
+kept all eight interfaces administratively up. Higher link speeds,
+SFP+ operation, concurrent traffic on two physical links, port isolation
+and OPNsense firewall enforcement still need physical tests.
 
 ### Reading the PCI status
 
@@ -1026,9 +1028,14 @@ The [next six cable moves](../octeontx/tx2-lab.md#ports-3-through-8-on-2026-12-2
 brought the measured mask to `0xff` on the same NPU boot. Each jack
 had its own FreeBSD interface, `oxp0` through `oxp7`. The earlier
 interfaces stayed administratively down as each new one was tested.
-The [ifmedia checks](../octeontx/tx2-lab.md#isolated-ethernet-guest-tests)
-used synthetic carrier changes in a guest, including a simulated
-2.5 Gbit/s link.
+
+With [all eight interfaces up](../octeontx/tx2-lab.md#eight-interfaces-and-one-live-cable),
+FreeBSD reported `1000baseT` full duplex on `oxp7` and no carrier on
+the other seven. Moving the only cable to Port1 changed the carrier
+mask from `0x80` to `0x01` without a restart or another NetAgent SET.
+Both parents had a VID 100 child. Only Port1 carried tagged traffic
+in that test. The [2.5 Gbit/s media check](../octeontx/tx2-lab.md#isolated-ethernet-guest-tests)
+used a simulated link in a guest.
 
 ## What is known without the hardware
 
