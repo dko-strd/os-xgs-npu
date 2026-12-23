@@ -172,6 +172,35 @@ test_wrap(uint8_t *buf)
 }
 
 static void
+test_destinations(void)
+{
+	uint8_t f[64] = { [12] = 8, [13] = 6 };
+	uint8_t other[6] = { 2, 0, 0, 0, 0, 3 };
+	uint8_t zero[6] = { 0 };
+
+	memcpy(f, peer, 6);
+	assert(tx2_sources_destination(peer, f, sizeof(f)));
+	assert(!tx2_sources_destination(peer, NULL, 60));
+	assert(!tx2_sources_destination(peer, f, 59));
+	assert(!tx2_sources_destination(other, f, sizeof(f)));
+	memset(f, 255, 6);
+	assert(tx2_sources_destination(other, f, sizeof(f)));
+	assert(!tx2_sources_destination(NULL, f, sizeof(f)));
+	assert(!tx2_sources_destination(zero, f, sizeof(f)));
+	assert(!tx2_sources_destination(f, f, sizeof(f)));
+	f[0] = f[1] = 0x33;
+	assert(!tx2_sources_destination(peer, f, sizeof(f)));
+	f[12] = 0x86;
+	f[13] = 0xdd;
+	f[14] = 0x60;
+	f[38] = 0xff;
+	memcpy(f + 50, f + 2, 4);
+	assert(tx2_sources_destination(peer, f, sizeof(f)));
+	f[53] ^= 1;
+	assert(!tx2_sources_destination(peer, f, sizeof(f)));
+}
+
+static void
 test_shared_ring(uint8_t *buf)
 {
 	struct tx2_recycle s = stopped(LAP - 16, LAP - 1, LAP + 1, LAP + 16);
@@ -327,6 +356,7 @@ main(void)
 	assert(raw != NULL);
 	test_counts();
 	test_wrap(raw + 1);
+	test_destinations();
 	test_shared_ring(raw + 1);
 	test_frame(raw + 1);
 	test_backlog(raw + 1);
