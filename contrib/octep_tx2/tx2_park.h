@@ -12,7 +12,7 @@
 #define XGS_TX2_PARK_H
 
 #include "tx2_recycle.h"
-#include "tx2_ports.h"
+#include "tx2_sources.h"
 
 /* Per queue. Report a slot index and predicates, never raw metadata or
  * packet bytes. TX2_OQ_DESCS means no late or unexpected slot was seen.
@@ -82,16 +82,16 @@ tx2_park_overlap(const struct tx2_park_report *out, const void *input, size_t by
 
 /*
  * The owner checks the epoch, disable, drain, synchronization, descriptor
- * list and mapping separately, supplies an independently measured binding
- * and peer, and rechecks tx2_park_oq() against stable register samples.
+ * list and mapping separately, supplies the same measured bindings and
+ * peers as live RX, and rechecks tx2_park_oq() against stable registers.
  * Inspect exactly one lap in sequence order. Only [clean, completed) may
  * contain frames. Prefetched and cleared but uncredited slots must be zero.
  * As in tx2_rest_memory(), bytes past the 1602-byte buffer are never owned
  * by the device. Bytes inside it beyond the packet have no defined value.
  */
 static inline int
-tx2_park_memory(const struct tx2_recycle *s, unsigned q, const void *buf, size_t bytes,
-    const struct tx2_frame_port *port, const uint8_t peer[6], struct tx2_park_report *out)
+tx2_park_sources(const struct tx2_recycle *s, unsigned q, const void *buf, size_t bytes,
+    const struct tx2_sources *sources, struct tx2_park_report *out)
 {
 	const struct tx2_recycle_oq *o;
 	struct tx2_frame_rx frame;
@@ -99,13 +99,11 @@ tx2_park_memory(const struct tx2_recycle *s, unsigned q, const void *buf, size_t
 	unsigned slot;
 
 	if (out == NULL || buf == NULL || bytes != TX2_OQ_DESCS * TX2_OQ_STRIDE_MIN ||
-	    s == NULL || port == NULL || peer == NULL || tx2_park_overlap(out, s, sizeof(*s)) ||
-	    tx2_park_overlap(out, buf, bytes) || tx2_park_overlap(out, port, sizeof(*port)) ||
-	    tx2_park_overlap(out, peer, 6))
+	    s == NULL || sources == NULL || tx2_park_overlap(out, s, sizeof(*s)) ||
+	    tx2_park_overlap(out, buf, bytes) || tx2_park_overlap(out, sources, sizeof(*sources)))
 		return (EINVAL);
 	*out = (struct tx2_park_report){ .last_q = q, .last_slot = TX2_OQ_DESCS };
-	if (!tx2_park_state(s, q) || !tx2_frame_ports_valid(port, 1) ||
-	    port->tag != tx2_ports_hypothesis[port->jack - 1] || (peer[0] & 1) || tx2_park_empty(peer, 6))
+	if (!tx2_park_state(s, q) || !tx2_sources_valid(sources))
 		return (EINVAL);
 	o = &s->oq[q];
 	for (unsigned i = 0; i < TX2_OQ_DESCS; i++) {
@@ -129,14 +127,17 @@ tx2_park_memory(const struct tx2_recycle *s, unsigned q, const void *buf, size_t
 		}
 		out->last_slot = slot;
 		out->last_len = length <= TX2_OQ_BUFSIZE ? (unsigned)length : 0;
-		out->last_tag_ok = ((p[16] << 8) | p[17]) == port->tag;
+		out->last_tag_ok = 0;
+		for (size_t j = 0; j < sources->binding.count; j++)
+			if (((p[16] << 8) | p[17]) == sources->binding.ports[j].tag)
+				out->last_tag_ok = 1;
 		out->last_header_ok = (response & ~(3ULL << 18)) == (0x8003ULL << 48);
 		out->last_peer_ok = 0;
 		out->last_tail_ok = tx2_park_empty(p + TX2_OQ_BUFSIZE, TX2_OQ_STRIDE_MIN - TX2_OQ_BUFSIZE);
-		if (!tx2_frame_parse_rx(p, TX2_OQ_BUFSIZE, port, 1, &frame))
+		if (!tx2_sources_rx(sources, p, TX2_OQ_BUFSIZE, &frame))
 			return (EPROTO);
-		out->last_peer_ok = !__builtin_memcmp(frame.frame + 6, peer, 6);
-		if (!out->last_peer_ok || !out->last_tail_ok)
+		out->last_peer_ok = 1;
+		if (!out->last_tail_ok)
 			return (EPROTO);
 		type = frame.frame + 12 + tx2_frame_tag_bytes(frame.frame);
 		switch ((type[0] << 8) | type[1]) {
@@ -148,6 +149,21 @@ tx2_park_memory(const struct tx2_recycle *s, unsigned q, const void *buf, size_t
 		out->packets++;
 	}
 	return (0);
+}
+
+static inline int
+tx2_park_memory(const struct tx2_recycle *s, unsigned q, const void *buf, size_t bytes,
+    const struct tx2_frame_port *port, const uint8_t peer[6], struct tx2_park_report *out)
+{
+	struct tx2_sources sources = { 0 };
+
+	if (!out || !port || !peer || tx2_park_overlap(out, port, sizeof(*port)) ||
+	    tx2_park_overlap(out, peer, 6) || !tx2_frame_ports_valid(port, 1))
+		return (EINVAL);
+	sources.binding.count = 1;
+	sources.binding.ports[0] = *port;
+	__builtin_memcpy(sources.peer[port->jack - 1], peer, 6);
+	return (tx2_park_sources(s, q, buf, bytes, &sources, out));
 }
 
 #endif
