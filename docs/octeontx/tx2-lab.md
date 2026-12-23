@@ -1137,6 +1137,56 @@ The older filter companion had never loaded on this boot. A fresh `.lan_check=1`
 and `.lan_join=1` produced one new receipt with `mc=14/17 used=0x2`
 and `set=1/1/1 len=8 ack=0x14 rc=0`.
 
+### Parked ring error acknowledgement
+
+After session 2 on 2026-12-23 the next `mp` check returned
+`Device busy`. The XGS 4500r1 was parked at window 18. Independent
+[target NCB reads](#port1-after-a-fresh-start) agreed with the host
+on all 16 rings. All were idle. Only rings 1 and 4 had `DBELL_EMPTY`
+alongside `PORT_DIS`. A packet arriving while the queues were stopped
+could explain this. The triggering event remains unknown.
+
+The [Marvell ATF archive](../families/octeon-tx2.md#native-sdp-and-netagent-exchanges-on-2026-12-21)
+in SDK 10.22.03 defines `SDP()_R()_ERR_TYPE` in `cavm-csrs-dpi.h`
+(15803–15912). Bit 34 records a packet from NIX TX with no available
+output buffers. Bit 35 records a transition to drop state on disable.
+Both are write-one-to-clear (W1C). Marvell's FreeBSD driver at
+`feff516abfa141766045a2d4d91a38d74e4ff445` uses 64-bit accesses and
+writes back the observed error word in its output interrupt handler
+([octep_cn9k_pf.c, lines 457–480](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_host/blob/feff516abfa141766045a2d4d91a38d74e4ff445/drivers/octeon_ep/octep_cn9k_pf.c#L457-L480)).
+The register definition in
+[octep_regs_cn9k_pf.h, lines 256–259](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_host/blob/feff516abfa141766045a2d4d91a38d74e4ff445/drivers/octeon_ep/octep_regs_cn9k_pf.h#L256-L259)
+and the [ring stride on line 58](https://github.com/MarvellEmbeddedProcessors/pcie_ep_octeon_host/blob/feff516abfa141766045a2d4d91a38d74e4ff445/drivers/octeon_ep/octep_regs_cn9k_pf.h#L58)
+give PF BAR0 offset `0x10400 + ring * 0x20000`.
+
+The peer stopped transmitting before acknowledgement. A temporary
+`ec` build used the same handlers as `.lan_empty_check=18` and
+`.lan_empty_ack=18`. The argument is the ring bitmap `0x12` in decimal,
+which happened to match the window number. The
+[parked PF checks](../../contrib/octep_tx2/tx2_empty_io.h) verified
+the same target, packet counter and window, bus mastering off,
+drained DMA, disabled queues, zero credits and the exact error words.
+The host repeated the checks before acknowledgement, rechecked each
+selected ring at the store and verified all 16 after each write.
+
+| Ring | Initial `R_ERR_TYPE` | PF BAR0 offset | 64-bit W1C value | Final `R_ERR_TYPE` |
+|---|---|---|---|---|
+| 1 | `0xc00000000` | `0x30400` | `0x400000000` | `0x800000000` |
+| 4 | `0xc00000000` | `0x90400` | `0x400000000` | `0x800000000` |
+| Other 14 | `0x800000000` | — | No write | `0x800000000` |
+
+The host wrote bit 34 on ring 1 then ring 4. It reported
+`attempted=0x12 cleared=0x12 failed=0`. Independent NCB reads
+confirmed `0x800000000` on all 16 idle rings. PCI command remained
+`0x0002`. The unchanged `mp` check then passed and session 3 ran.
+
+The [one-shot guard](../../contrib/octep_tx2/tx2_empty.h) requires
+each store within 60 seconds of the check. A new attempt requires a
+new parked window. An ambiguous store or failed verification stops
+the experiment. The ordinary ring checks still reject `DBELL_EMPTY`.
+The [synthetic tests](../../tools/test-tx2-empty.c) cover all 65,535
+nonzero ring masks, stale windows, partial failures and expiry.
+
 ## Stop conditions
 
 The claim consumes its opportunity before the store and blocks further

@@ -1037,6 +1037,10 @@ Both parents had a VID 100 child. Only Port1 carried tagged traffic
 in that test. The [2.5 Gbit/s media check](../octeontx/tx2-lab.md#isolated-ethernet-guest-tests)
 used a simulated link in a guest.
 
+After parking, rings 1 and 4 showed `DBELL_EMPTY`. A
+[guarded acknowledgement](../octeontx/tx2-lab.md#parked-ring-error-acknowledgement)
+cleared only bit 34 on those rings. All 16 retained `PORT_DIS`.
+
 ## What is known without the hardware
 
 The target-side kernel modules are **the same build** as OCTEON TX's. Checked on the BSP: all 105
