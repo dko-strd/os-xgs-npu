@@ -21,7 +21,7 @@ tx2_lan_cancelled(struct tx2_cycle *c)
 	return (c != &lan.run.hw.c || atomic_load_acq_int(&lan.halt) == lan.attempts);
 }
 
-enum tx2_lan_step { LAN_CHECK, LAN_PROVE, LAN_RUN, LAN_GO, LAN_HALT, LAN_PARK };
+enum tx2_lan_step { LAN_CHECK, LAN_PROVE, LAN_RUN, LAN_JOIN, LAN_LEAVE, LAN_GO, LAN_HALT, LAN_PARK };
 
 static int
 tx2_lan_action(SYSCTL_HANDLER_ARGS)
@@ -34,7 +34,7 @@ tx2_lan_action(SYSCTL_HANDLER_ARGS)
 	error = sysctl_handle_int(oidp, &value, 0, req);
 	if (error || req->newptr == NULL)
 		return (error);
-	if (value <= 0 || (arg2 <= LAN_RUN && value > TX2_FRAME_PORTS))
+	if (value <= 0 || (arg2 <= LAN_LEAVE && value > TX2_FRAME_PORTS))
 		return (EINVAL);
 	if (arg2 == LAN_GO || arg2 == LAN_HALT) {
 		volatile unsigned *flag = arg2 == LAN_GO ? &s->go : &s->halt;
@@ -74,6 +74,10 @@ tx2_lan_action(SYSCTL_HANDLER_ARGS)
 		else if (arg2 == LAN_PROVE || arg2 == LAN_RUN) {
 			pinned = true;
 			error = tx2_lan_run(sc, s, f, value, arg2 == LAN_PROVE);
+		} else if (arg2 == LAN_JOIN || arg2 == LAN_LEAVE) {
+			pinned = true;
+			error = tx2_lan_group(sc, s, f, value,
+			    arg2 == LAN_JOIN ? TX2_FILTER_JOIN : TX2_FILTER_LEAVE);
 		} else
 			error = EINVAL;
 	}
@@ -108,11 +112,20 @@ tx2_lan_status(SYSCTL_HANDLER_ARGS)
 	    atomic_load_acq_int(&s->rx), atomic_load_acq_int(&s->tx),
 	    atomic_load_acq_int(&s->returned));
 	if (sx_try_slock(&sc->lock)) {
+		const struct tx2_nwa_port *caps = tx2_lan_caps(sc->lab.ports, r->target.jack);
+
 		tx2_native_status(&c->port, &st);
 		sbuf_printf(sb, "\njack=%u session=%ju held=%d attached=%d closed=%#x ready=%d proven=%d "
 		    "windows=%u error=%d run_error=%d stop=%d backend=%d fault=%d",
 		    r->target.jack, (uintmax_t)r->target.session, s->held, c->attached, s->mask,
 		    c->ready, s->proven, s->windows, s->last_error, c->error, c->stop, c->backend, c->fault);
+		if (caps) {
+			const struct tx2_filter *g = &s->group[r->target.jack - 1];
+
+			sbuf_printf(sb, "\nmc=%u/%u group=%u used=%#x set=%u/%u/%u len=%u ack=%#x rc=%u",
+			    caps->multicast_limit, caps->mac_limit, g->active, g->used, g->posted,
+			    g->receipts, g->released, g->last_len, g->last_ack, g->last_rc);
+		}
 		sbuf_printf(sb, "\ngets=%ju max_us=%u changes=%u revoked=%u carrier_error=%d last=%u "
 		    "requests=%u/%u/%u step=%u ring=%u q=%u slot=%u retries=%u",
 		    (uintmax_t)m->calls, r->max_us, r->changes, r->revoked, m->error,
@@ -150,6 +163,8 @@ tx2_lan_register(struct tx2_softc *sc)
 		[LAN_CHECK] = { "lan_check", "Attest isolation, NCB idle and drops for a measured jack" },
 		[LAN_PROVE] = { "lan_prove", "Run until one batch of consumed RX slots has been returned" },
 		[LAN_RUN] = { "lan_run", "Serve one isolated jack for at most 240 seconds" },
+		[LAN_JOIN] = { "lan_join", "Request the lab solicited-node group on the checked jack" },
+		[LAN_LEAVE] = { "lan_leave", "Release the same group on the checked jack" },
 		[LAN_GO] = { "lan_go", "Submit session number after static configuration and admin up" },
 		[LAN_HALT] = { "lan_halt", "Submit session number to stop and drain" },
 		[LAN_PARK] = { "lan_park", "Attest NCB idle and drops again, detach and park session" }

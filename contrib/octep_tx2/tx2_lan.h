@@ -14,6 +14,7 @@
 
 #include "tx2_running.h"
 #include "tx2_lan_ports.h"
+#include "tx2_filter.h"
 #include <sys/limits.h>
 
 #define TX2_LAN_SECONDS         240U
@@ -23,6 +24,7 @@ struct tx2_lan {
 	struct tx2_running run;
 	struct tx2_native quiet[TX2_FRAME_PORTS];
 	struct tx2_cycle reset;
+	struct tx2_filter group[TX2_FRAME_PORTS];
 	unsigned attempts, windows, mask;
 	bool short_run, proven, held;
 	int last_error;
@@ -116,6 +118,63 @@ tx2_lan_check(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f, uns
 	c->ready = true;
 	tx2_lan_progress(s, 0);
 	return (0);
+}
+
+static const struct tx2_nwa_port *
+tx2_lan_caps(const struct tx2_nwa_init *list, unsigned jack)
+{
+	if (!list || list->count != 18 || !jack || jack > TX2_FRAME_PORTS)
+		return (NULL);
+	for (unsigned i = 0; i < list->count; i++)
+		if (list->ports[i].flags == 1 && list->ports[i].tag == tx2_ports_hypothesis[jack - 1])
+			return (&list->ports[i]);
+	return (NULL);
+}
+
+/* Consume a fresh stopped check. One fixed solicited-node group per
+ * measured jack. Never post a SET from the active GET polling path.
+ */
+static int
+tx2_lan_group(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f,
+    unsigned jack, enum tx2_filter_op op)
+{
+	struct tx2_running *r = &s->run;
+	struct tx2_cycle *c = &r->hw.c;
+	const struct tx2_nwa_port *caps;
+	struct tx2_filter *g;
+	struct tx2_frame_port port;
+	uint32_t msg[8];
+	unsigned released;
+	int error;
+
+	if (!jack || jack > TX2_FRAME_PORTS || !c->ready || c->active || c->fault ||
+	    c->attached || s->active || s->held || s->mask || tx2_polling || tx2_current ||
+	    r->fabric != f || f->pending || jack != r->target.jack ||
+	    sbinuptime() >= c->expires || !tx2_rest_same(&f->old, &c->old) ||
+	    !tx2_lan_valid(sc, f, jack, &port) || port.tag != r->hw.port.tag ||
+	    port.jack != r->hw.port.jack || tx2_fabric_quiet(sc, f))
+		return (EPERM);
+	g = &s->group[jack - 1];
+	caps = tx2_lan_caps(sc->lab.ports, jack);
+	if ((error = tx2_filter_group_request(g, caps, jack, op, msg)))
+		return (error);
+	c->ready = false;
+	if ((error = tx2_fabric_links(sc, f, jack))) {
+		if (error != ENOLINK)
+			f->fault = true;
+		return (error);
+	}
+	if (tx2_carrier_result(&f->sample, jack, r->target.speed) || sbinuptime() >= c->expires)
+		return (ENOLINK);
+	released = g->released;
+	error = tx2_filter_group_once(g, caps, jack, op, &tx2_get_ops, tx2_post_attr, sc);
+	if ((error && error != EOPNOTSUPP) || g->error || g->released != released + 1 ||
+	    g->released != g->receipts || g->receipts != g->posted ||
+	    (!!error != !!g->last_rc) || tx2_fabric_quiet(sc, f)) {
+		f->fault = c->fault = true;
+		return (error && error != EOPNOTSUPP ? error : EIO);
+	}
+	return (error);
 }
 
 /* Other measured jacks are visible and permanently stopped in this
