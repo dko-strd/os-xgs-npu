@@ -5,7 +5,7 @@
  * rewrite of this file, by any person or tool, must keep these lines and the BSD-2-Clause licence
  * text; removing them infringes the author's copyright.
  *
- * Bounded Port1 multicast tests. Use only a measured, isolated jack.
+ * Bounded multicast tests. Use only a measured, isolated jack.
  * The NetAgent result is a receipt, not evidence that a frame passed.
  */
 #ifndef XGS_TX2_FILTER_H
@@ -20,7 +20,7 @@ enum tx2_filter_op {
 struct tx2_filter {
 	unsigned used, posted, receipts, released;
 	uint32_t last_len, last_ack, last_rc;
-	unsigned active;
+	unsigned active, jack;
 	int error;
 };
 
@@ -37,15 +37,26 @@ tx2_filter_room(const struct tx2_nwa_port *caps)
  * promiscuous mode, FDB operations or changes to the LIF.
  */
 static inline int
-tx2_filter_request(const struct tx2_filter *f, const struct tx2_nwa_port *caps,
-    enum tx2_filter_op op, uint32_t msg[8])
+tx2_filter_build(const struct tx2_filter *f, const struct tx2_nwa_port *caps,
+    unsigned jack, bool group_only, enum tx2_filter_op op, uint32_t msg[8])
 {
-	if (f == NULL || caps == NULL || msg == NULL || caps->tag != 0x8446 || caps->flags != 1 ||
-	    op < TX2_FILTER_JOIN || op > TX2_FILTER_OFF)
+	if (f == NULL || caps == NULL || msg == NULL || !jack || jack > TX2_FRAME_PORTS ||
+	    caps->tag != tx2_ports_hypothesis[jack - 1] || caps->flags != 1 ||
+	    (!group_only && jack != 1) || op < TX2_FILTER_JOIN ||
+	    op > (group_only ? TX2_FILTER_LEAVE : TX2_FILTER_OFF))
 		return (EINVAL);
 	if (f->error || f->posted != f->receipts || f->released != f->posted ||
-	    (f->used & (1U << op)))
+	    (f->used & (1U << op)) || ((f->jack || f->used || f->posted) && f->jack != jack))
 		return (EBUSY);
+	/* A group-only sequence starts empty. A leave needs the matching
+	 * successful join receipt from this same jack.
+	 */
+	if (group_only && op == TX2_FILTER_JOIN && (f->used || f->posted || f->jack))
+		return (EPERM);
+	if (group_only && op == TX2_FILTER_LEAVE && (f->jack != jack ||
+	    f->used != (1U << TX2_FILTER_JOIN) || f->posted != 1 ||
+	    f->last_ack != TX2_NWA_ACK || f->last_len != 8 || f->last_rc))
+		return (EPERM);
 	for (unsigned i = 0; i < 8; i++)
 		msg[i] = 0;
 	msg[0] = 3;
@@ -73,11 +84,29 @@ tx2_filter_request(const struct tx2_filter *f, const struct tx2_nwa_port *caps,
 	return (0);
 }
 
+static inline int
+tx2_filter_request(const struct tx2_filter *f, const struct tx2_nwa_port *caps,
+    enum tx2_filter_op op, uint32_t msg[8])
+{
+	return (tx2_filter_build(f, caps, 1, false, op, msg));
+}
+
+/* The caller also checks the live inventory, measured binding and link
+ * under the PF lock. Each jack has its own persistent transaction record.
+ */
+static inline int
+tx2_filter_group_request(const struct tx2_filter *f, const struct tx2_nwa_port *caps,
+    unsigned jack, enum tx2_filter_op op, uint32_t msg[8])
+{
+	return (tx2_filter_build(f, caps, jack, true, op, msg));
+}
+
 /* Consume each opportunity before posting. Release only our exact,
  * stable response, including a target refusal. No blind retry.
  */
 static inline int
-tx2_filter_once(struct tx2_filter *f, const struct tx2_nwa_port *caps, enum tx2_filter_op op,
+tx2_filter_exchange(struct tx2_filter *f, const struct tx2_nwa_port *caps,
+    unsigned jack, bool group_only, enum tx2_filter_op op,
     const struct tx2_attr_ops *ops, int (*post)(void *, const uint32_t *), void *arg)
 {
 	uint32_t msg[8], word;
@@ -85,13 +114,14 @@ tx2_filter_once(struct tx2_filter *f, const struct tx2_nwa_port *caps, enum tx2_
 
 	if (ops == NULL || !ops->check || !ops->read || !ops->wait || !ops->receipt || !post)
 		return (EINVAL);
-	error = tx2_filter_request(f, caps, op, msg);
+	error = tx2_filter_build(f, caps, jack, group_only, op, msg);
 	if (error)
 		return (error);
 	if (ops->check(arg) || ops->read(arg, TX2_MB_TURN, &word) || word != 2 ||
 	    ops->read(arg, TX2_MB_STATUS, &word) || word != 0 ||
 	    ops->read(arg, TX2_MB_REPLY_LEN, &word) || word != 0)
 		return (EBUSY);
+	f->jack = jack;
 	f->used |= 1U << op;
 	f->last_len = f->last_ack = f->last_rc = 0;
 	f->error = EIO;
@@ -124,5 +154,20 @@ tx2_filter_once(struct tx2_filter *f, const struct tx2_nwa_port *caps, enum tx2_
 		return (EOPNOTSUPP);
 	f->active = op == TX2_FILTER_JOIN || op == TX2_FILTER_ON ? op : 0;
 	return (0);
+}
+
+static inline int
+tx2_filter_once(struct tx2_filter *f, const struct tx2_nwa_port *caps, enum tx2_filter_op op,
+    const struct tx2_attr_ops *ops, int (*post)(void *, const uint32_t *), void *arg)
+{
+	return (tx2_filter_exchange(f, caps, 1, false, op, ops, post, arg));
+}
+
+static inline int
+tx2_filter_group_once(struct tx2_filter *f, const struct tx2_nwa_port *caps,
+    unsigned jack, enum tx2_filter_op op, const struct tx2_attr_ops *ops,
+    int (*post)(void *, const uint32_t *), void *arg)
+{
+	return (tx2_filter_exchange(f, caps, jack, true, op, ops, post, arg));
 }
 #endif
