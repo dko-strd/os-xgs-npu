@@ -159,8 +159,13 @@ tx2_jacks_settings(const struct tx2_port_attrs *p, unsigned slot)
 		return (false);
 	if (slot >= 8)
 		return (p->speed == 1000 || p->speed == 10000);
-	return (p->state == 1 && (p->speed == 10 || p->speed == 100 ||
-	    p->speed == 1000 || (slot >= 4 && p->speed == 2500)));
+	/* Port1 retained its negotiated 1000/full after unplug. Only
+	 * STATE indicates carrier. Preserve the raw settings for comparison.
+	 */
+	if (!p->state)
+		return (p->speed == 1000);
+	return (p->speed == 10 || p->speed == 100 ||
+	    p->speed == 1000 || (slot >= 4 && p->speed == 2500));
 }
 
 /* STATE must agree with the cable observations on every jack. A change
@@ -186,6 +191,13 @@ tx2_jacks_sample(const struct tx2_jacks *s, unsigned step)
 		const struct tx2_port_attrs *p = &a->ports[i], *q = &scan->sample[0].ports[i];
 
 		if (!tx2_jacks_settings(p, i))
+			return (false);
+		/* Only a previously acknowledged jack may retain settings.
+		 * A falling edge must retain the actual preceding negotiation.
+		 */
+		if (i < 8 && !p->state && p->speed == 1000 &&
+		    (!(s->acked & (1U << i)) || q->speed != p->speed ||
+		    q->duplex != p->duplex || q->autoneg != p->autoneg))
 			return (false);
 		up |= (unsigned)p->state << i;
 		if (p->speed != q->speed || p->duplex != q->duplex || p->autoneg != q->autoneg)

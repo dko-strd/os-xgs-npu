@@ -268,9 +268,19 @@ tx2_fabric_status(SYSCTL_HANDLER_ARGS)
 		const struct tx2_jacks *s = &f->opened[n - 1];
 
 		sbuf_printf(sb, "\njack=%u tag=%#x lif=%u last=%u next=%u set=%u/%u/%u "
-		    "before=%#x after=%#x peer=%u scans=%u error=%d", n, tx2_ports_hypothesis[n - 1],
+		    "before=%#x after=%#x peer=%u scans=%u error=%d state_changed=%#x "
+		    "settings_changed=%#x", n, tx2_ports_hypothesis[n - 1],
 		    tx2_lif_ids[n - 1], s->last, s->next, s->posted, s->receipts, s->released,
-		    s->before, s->after, s->peer_speed, s->scan.completed, s->error);
+		    s->before, s->after, s->peer_speed, s->scan.completed, s->error,
+		    s->scan.state_changed, s->scan.settings_changed);
+		if (s->scan.completed == 2 && s->target.previous &&
+		    s->target.previous <= TX2_FRAME_PORTS) {
+			unsigned slot = s->target.previous - 1;
+			const struct tx2_port_attrs *prev = &s->scan.sample[1].ports[slot];
+
+			sbuf_printf(sb, " previous=%u previous_state=%u previous_setting=%u/%u",
+			    slot + 1, prev->state, prev->speed, prev->duplex);
+		}
 	}
 	for (unsigned i = 0; i < nitems(receipt) && receipt[i].seq; i++) {
 		const struct tx2_lane_receipt *r = &receipt[i];

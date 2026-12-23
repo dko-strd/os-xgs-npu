@@ -139,7 +139,7 @@ tx2_fabric_links(struct tx2_softc *sc, struct tx2_fabric *f, unsigned wanted)
 	a->valid = true;
 	f->last_check = wanted;
 	f->up = mask;
-	f->speed = a->ports[wanted - 1].speed;
+	f->speed = a->ports[wanted - 1].state ? a->ports[wanted - 1].speed : 0;
 	if (mask != (1U << (wanted - 1)) || !tx2_jacks_settings(&a->ports[wanted - 1], wanted - 1))
 		return (ENOLINK);
 	return (0);
