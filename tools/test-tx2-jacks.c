@@ -503,6 +503,57 @@ check_observations(void)
 }
 
 static void
+check_retained_settings(void)
+{
+	struct fixture f;
+
+	/* Measured Port1 -> Port2 move. Only Port2 changed its settings. */
+	init(&f, 2, 1, 1000);
+	f.sample[1][0].speed = 1000;
+	f.sample[1][0].duplex = 1;
+	assert(!advance(&f, TX2_JACK_TX));
+	assert(f.s.before == 1 && f.s.after == 2 && f.s.scan.state_changed == 3);
+	assert(f.s.scan.settings_changed == 2 && f.s.peer_speed == 1000);
+	assert(f.gets == 49 && f.sets == 4 && f.released == 53);
+	bank_test(&f);
+
+	/* The next move can keep the earlier disconnected jack unchanged. */
+	init(&f, 3, 2, 1000);
+	f.sample[0][0].speed = f.sample[1][0].speed = f.sample[1][1].speed = 1000;
+	f.sample[0][0].duplex = f.sample[1][0].duplex = f.sample[1][1].duplex = 1;
+	assert(!advance(&f, TX2_JACK_TX));
+	assert(f.s.scan.state_changed == 6 && f.s.scan.settings_changed == 4);
+	bank_test(&f);
+
+	/* Unacknowledged, mismatched and unrelated retained settings fail
+	 * before the final SET even when the carrier mask is correct.
+	 */
+	for (unsigned fault = 0; fault < 7; fault++) {
+		init(&f, 2, 1, 1000);
+		f.sample[1][0].speed = 1000;
+		f.sample[1][0].duplex = 1;
+		switch (fault) {
+		case 0: f.sample[0][0].speed = 100; break;
+		case 1: f.sample[1][0].speed = 100; break;
+		case 2: f.sample[1][0].duplex = 0; break;
+		case 3: f.sample[1][0].autoneg = 0; break;
+		case 4: f.sample[1][0].state = 1; break;
+		case 5:
+			f.sample[0][2].speed = f.sample[1][2].speed = 1000;
+			f.sample[0][2].duplex = f.sample[1][2].duplex = 1;
+			break;
+		case 6:
+			accepted(&f.bank, 3);
+			f.sample[0][2].speed = 1000;
+			f.sample[0][2].duplex = 1;
+			break;
+		}
+		assert(advance(&f, TX2_JACK_TX) == ENOLINK && f.sets == 3);
+		no_proof(&f);
+	}
+}
+
+static void
 check_revalidation(void)
 {
 	struct fixture f;
@@ -661,6 +712,7 @@ main(void)
 	check_transport();
 	check_identity();
 	check_observations();
+	check_retained_settings();
 	check_revalidation();
 	return (0);
 }
