@@ -549,6 +549,69 @@ check_revalidation(void)
 }
 
 static void
+check_reselect(void)
+{
+	struct fixture f;
+	struct tx2_port_bindings b = { 0 };
+	struct tx2_attr_set a;
+
+	/* Return from every other jack to Port1 and back. The two
+	 * measured bindings are intentionally in reverse order.
+	 */
+	for (unsigned j = 2; j <= 12; j++) {
+		init(&f, j, 1, 1000);
+		accepted(&f.bank, j);
+		b.count = 2;
+		b.ports[0] = (struct tx2_frame_port){ .jack = j, .tag = tags[j - 1] };
+		b.ports[1] = (struct tx2_frame_port){ .jack = 1, .tag = tags[0] };
+		for (unsigned direction = 0; direction < 2; direction++) {
+			unsigned next = direction ? j : 1, old = direction ? 1 : j;
+			unsigned speed = next > 8 ? 10000 : 1000;
+
+			f.t.previous = old;
+			f.t.jack = next;
+			a = (struct tx2_attr_set){
+				.valid = true, .attempted = true, .completed = 13, .requests = 13,
+				.receipts = 13, .released = 13, .last_len = 20, .last_ack = 0x14,
+				.last_attr = 0x55, .last_tag = tags[next - 1]
+			};
+			for (unsigned i = 0; i < 12; i++)
+				a.ports[i] = (struct tx2_port_attrs){ .tag = tags[i], .fields = 1 };
+			a.ports[next - 1] = (struct tx2_port_attrs){
+				.tag = tags[next - 1], .state = 1, .fields = 2,
+				.speed = speed, .autoneg = next <= 8, .duplex = 1
+			};
+			assert(tx2_lan_reselect(&b, &f.t, 0, &a, speed));
+			assert(!tx2_lan_reselect(&b, &f.t, 3, &a, speed));
+			assert(!tx2_lan_reselect(&b, &f.t, 0, &a, 100));
+			assert(!tx2_lan_reselect(&b, &f.t, 0, NULL, speed));
+			assert(!tx2_lan_reselect(&b, NULL, 0, &a, speed));
+			a.ports[old - 1].state = 1;
+			assert(!tx2_lan_reselect(&b, &f.t, 0, &a, speed));
+			a.ports[old - 1].state = 0;
+			a.ports[next - 1].state = 0;
+			assert(!tx2_lan_reselect(&b, &f.t, 0, &a, speed));
+			a.ports[next - 1].state = 1;
+			a.released--;
+			assert(!tx2_lan_reselect(&b, &f.t, 0, &a, speed));
+			a.released++;
+			f.t.previous = next;
+			assert(!tx2_lan_reselect(&b, &f.t, 0, &a, speed));
+			f.t.previous = old;
+			f.t.epoch++;
+			assert(!tx2_lan_reselect(&b, &f.t, 0, &a, speed));
+			f.t.epoch--;
+			f.t.isolated = false;
+			assert(!tx2_lan_reselect(&b, &f.t, 0, &a, speed));
+			f.t.isolated = true;
+			b.count--;
+			assert(!tx2_lan_reselect(&b, &f.t, 0, &a, speed));
+			b.count++;
+		}
+	}
+}
+
+static void
 check_lan(void)
 {
 	static const unsigned order[12] = { 1, 2, 9, 6, 12, 4, 3, 10, 5, 11, 8, 7 };
@@ -593,6 +656,7 @@ main(void)
 {
 	profile();
 	check_lan();
+	check_reselect();
 	check_moves();
 	check_transport();
 	check_identity();
