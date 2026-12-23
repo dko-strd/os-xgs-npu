@@ -5,7 +5,7 @@
  * rewrite of this file, by any person or tool, must keep these lines and the BSD-2-Clause licence
  * text; removing them infringes the author's copyright.
  *
- * Synthetic Port1 SETs and mailbox replies. No I/O or hardware claims.
+ * Synthetic front-port SETs and mailbox replies. No I/O or hardware claims.
  */
 #include <assert.h>
 #include <errno.h>
@@ -17,6 +17,9 @@
 
 static const struct tx2_nwa_port port = {
 	.tag = 0x8446, .flags = 1, .multicast_limit = 1, .mac_limit = 2
+};
+static const uint16_t tags[12] = {
+	0x8446, 0x8546, 0x8646, 0x8746, 0x8846, 0x8946, 0x8a46, 0x8b46, 3, 2, 5, 4
 };
 
 /* Fixed little-endian bytes. Check all reserved bytes and both MAC words. */
@@ -99,6 +102,9 @@ struct bus {
 	enum step step, fault;
 	uint32_t rc;
 	int error;
+	unsigned jack;
+	uint32_t sent[8];
+	bool wrong_owner;
 };
 
 static int
@@ -164,7 +170,17 @@ post(void *arg, const uint32_t *msg)
 
 	assert(b->step++ == POST);
 	assert(b->f->error != 0 && (b->f->used & (1U << b->op)));
-	encoding(b->op, msg);
+	if (b->jack) {
+		uint32_t baseline[8];
+
+		assert(b->jack <= 12 && b->f->jack == b->jack && msg[2] == tags[b->jack - 1]);
+		memcpy(b->sent, msg, sizeof(b->sent));
+		memcpy(baseline, msg, sizeof(baseline));
+		baseline[2] = port.tag;
+		encoding(b->op, baseline);
+		assert(tx2_attr_owned(b->sent, msg, false));
+	} else
+		encoding(b->op, msg);
 	return (b->fault == POST ? b->error : 0);
 }
 
@@ -185,6 +201,20 @@ receipt(void *arg)
 
 	assert(b->step++ == RECEIPT);
 	assert(b->f->posted == b->f->receipts + 1);
+	if (b->jack) {
+		uint32_t live[8];
+
+		memcpy(live, b->sent, sizeof(live));
+		if (b->jack <= 8) {
+			live[2] = b->jack + 3;
+			live[3] = 2;
+			assert(!tx2_attr_owned(b->sent, live, false));
+		}
+		if (b->wrong_owner)
+			live[3] ^= 2;
+		if (!tx2_attr_owned(b->sent, live, true))
+			return (EPROTO);
+	}
 	return (b->fault == RECEIPT ? b->error : 0);
 }
 
@@ -222,6 +252,102 @@ exchange(struct tx2_filter *f, enum tx2_filter_op op, uint32_t rc, unsigned acti
 	assert(f->last_ack == 0x14 && f->last_len == 8 && f->last_rc == rc);
 	assert(f->error == 0 && f->active == active);
 	blocked(f, op, EBUSY);
+}
+
+static void
+group_blocked(struct tx2_filter *f, const struct tx2_nwa_port *caps, unsigned jack,
+    enum tx2_filter_op op, int error)
+{
+	struct bus b = { .fault = DONE };
+	struct tx2_filter old = *f;
+	uint32_t msg[8];
+
+	assert(tx2_filter_group_request(f, caps, jack, op, msg) == error);
+	assert(tx2_filter_group_once(f, caps, jack, op, &ops, post, &b) == error);
+	assert(b.step == IDLE && memcmp(f, &old, sizeof(old)) == 0);
+}
+
+static void
+group_exchange(struct tx2_filter *f, const struct tx2_nwa_port *caps, unsigned jack,
+    enum tx2_filter_op op, uint32_t rc)
+{
+	struct bus b = { .fault = DONE, .rc = rc, .jack = jack, .f = f, .op = op };
+	unsigned posted = f->posted, active = f->active;
+	uint32_t msg[8];
+
+	assert(!tx2_filter_group_request(f, caps, jack, op, msg));
+	assert(tx2_filter_group_once(f, caps, jack, op, &ops, post, &b) == (rc ? EOPNOTSUPP : 0));
+	assert(b.step == DONE && f->posted == posted + 1 && f->jack == jack);
+	assert(memcmp(b.sent, msg, sizeof(msg)) == 0);
+	assert(f->posted == f->receipts && f->receipts == f->released && !f->error);
+	assert(f->last_ack == 0x14 && f->last_len == 8 && f->last_rc == rc);
+	assert(f->active == (rc ? active : op == TX2_FILTER_JOIN ? TX2_FILTER_JOIN : 0));
+	group_blocked(f, caps, jack, op, EBUSY);
+}
+
+static void
+groups(void)
+{
+	for (unsigned j = 1; j <= 12; j++) {
+		struct tx2_filter f = { 0 }, stale;
+		struct tx2_nwa_port p = port, bad;
+		struct bus b = { .fault = DONE, .jack = j, .f = &f, .op = TX2_FILTER_JOIN,
+		    .wrong_owner = true };
+
+		p.tag = tags[j - 1];
+		group_blocked(&f, &p, 0, TX2_FILTER_JOIN, EINVAL);
+		group_blocked(&f, &p, 13, TX2_FILTER_JOIN, EINVAL);
+		group_blocked(&f, &p, j, TX2_FILTER_LEAVE, EPERM);
+		group_blocked(&f, &p, j, TX2_FILTER_ON, EINVAL);
+		group_blocked(&f, &p, j, TX2_FILTER_OFF, EINVAL);
+		group_blocked(&f, &p, j, 32, EINVAL);
+		bad = p;
+		bad.flags = 3;
+		group_blocked(&f, &bad, j, TX2_FILTER_JOIN, EINVAL);
+		bad = p;
+		bad.tag = 0x8c46;
+		group_blocked(&f, &bad, j, TX2_FILTER_JOIN, EINVAL);
+		bad = p;
+		bad.mac_limit = 1;
+		group_blocked(&f, &bad, j, TX2_FILTER_JOIN, EPERM);
+		bad = p;
+		bad.multicast_limit = 0;
+		group_blocked(&f, &bad, j, TX2_FILTER_JOIN, EPERM);
+
+		group_exchange(&f, &p, j, TX2_FILTER_JOIN, 0);
+		for (unsigned other = 1; other <= 12; other++) {
+			if (other == j)
+				continue;
+			bad = p;
+			bad.tag = tags[other - 1];
+			group_blocked(&f, &bad, j, TX2_FILTER_LEAVE, EINVAL);
+			group_blocked(&f, &bad, other, TX2_FILTER_LEAVE, EBUSY);
+		}
+		if (j != 1)
+			blocked(&f, TX2_FILTER_LEAVE, EBUSY);
+		stale = f;
+		stale.last_ack = 0;
+		group_blocked(&stale, &p, j, TX2_FILTER_LEAVE, EPERM);
+		stale = f;
+		stale.released = 0;
+		group_blocked(&stale, &p, j, TX2_FILTER_LEAVE, EBUSY);
+		group_exchange(&f, &p, j, TX2_FILTER_LEAVE, 0);
+		group_blocked(&f, &p, j, TX2_FILTER_JOIN, EBUSY);
+
+		f = (struct tx2_filter){ 0 };
+		group_exchange(&f, &p, j, TX2_FILTER_JOIN, 95);
+		group_blocked(&f, &p, j, TX2_FILTER_LEAVE, EPERM);
+		f = (struct tx2_filter){ 0 };
+		group_exchange(&f, &p, j, TX2_FILTER_JOIN, 0);
+		group_exchange(&f, &p, j, TX2_FILTER_LEAVE, 7);
+		assert(f.active == TX2_FILTER_JOIN);
+
+		f = (struct tx2_filter){ 0 };
+		assert(tx2_filter_group_once(&f, &p, j, TX2_FILTER_JOIN, &ops, post, &b) == EPROTO);
+		assert(f.jack == j && f.posted == 1 && !f.receipts && !f.released && f.error == EPROTO);
+		group_blocked(&f, &p, j, TX2_FILTER_JOIN, EBUSY);
+		group_blocked(&f, &p, j, TX2_FILTER_LEAVE, EBUSY);
+	}
 }
 
 static void
@@ -317,6 +443,7 @@ main(void)
 	limits();
 	callbacks();
 	sequences();
+	groups();
 	for (enum step step = IDLE; step < DONE; step++) {
 		failure(step, EIO);
 		if (step == POST || step == RECEIPT)
