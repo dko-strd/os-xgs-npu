@@ -23,6 +23,8 @@ The guest immediately stops `oxp1` and enables only `oxp0` for up to
 1. With both interfaces requested up, only the first can accept a fresh
    carrier report. A real mbuf remains queued there for the next step.
 2. Admin-down discards that frame and changes the admin generation.
+   Release preflight refuses a still-enabled parent. Suspend it without
+   VLAN children and verify that preflight succeeds and resume still works.
 3. Admin-up rejects a stale report, accepts a current one and handles
    carrier loss and recovery within the same generation.
 4. An ARP request on VLAN 100 elicits a tagged reply from the FreeBSD
@@ -32,7 +34,8 @@ The guest immediately stops `oxp1` and enables only `oxp0` for up to
    The suspended interface rejects ordinary enable, traffic and detach.
 5. Bring the parent down and change its MAC. A resume with the original
    binding must fail and leave the interface suspended.
-6. Restore the MAC. Check that the wrong jack, wrong MAC and an expired
+6. Restore the MAC. The VLAN child must block release even with its
+   parent down. Check that the wrong jack, wrong MAC and an expired
    deadline are refused. Resume with the parent administratively down.
    Counters, interface indices and index generations must survive the
    pause on the same parent and VLAN child. The shell checks both static
@@ -43,7 +46,8 @@ The guest immediately stops `oxp1` and enables only `oxp0` for up to
    the pause. Stop the parent permanently. Its child prevents detach.
 8. After removing the child, another admin-up leaves the stopped parent
    unable to exchange frames. Neither suspend nor resume can reopen it.
-9. Detach the isolated port first, then the original active port. Unload
+9. Check both stopped parents for release, detach the second port and
+   repeat the check on the remaining parent before detaching it. Unload
    the test module and check that all test interfaces are gone.
 
 Steps 1 through 8 exercise the stopped second port before and after the

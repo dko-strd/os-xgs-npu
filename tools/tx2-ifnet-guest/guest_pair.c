@@ -322,6 +322,7 @@ suspend_port(if_t ifp, unsigned i)
 	REQUIRE(!st->enabled && !st->admin && !st->link && !st->queued);
 	REQUIRE(st->tx >= before.tx && st->rx == before.rx && st->dropped >= before.dropped + before.queued);
 	REQUIRE((if_getflags(ifp) & IFF_UP) && !(if_getdrvflags(ifp) & IFF_DRV_RUNNING));
+	REQUIRE(tx2_native_releaseable(b) == EBUSY);
 	REQUIRE(tx2_native_suspend(b) == EALREADY && tx2_native_detach(b) == EBUSY);
 	REQUIRE(tx2_native_enable(b, sbinuptime() + SBT_1S) == EALREADY);
 	REQUIRE(tx2_native_publish(b, 1000, generation) == ENETDOWN);
@@ -340,6 +341,8 @@ resume_port(if_t ifp, unsigned i, bool up)
 
 	REQUIRE(if_getindex(ifp) == parent_index[i] && if_getidxgen(ifp) == parent_generation[i]);
 	REQUIRE(check_child(i, false) == 0 && !!(if_getflags(ifp) & IFF_UP) == up);
+	/* A VLAN child blocks release even when its parent is down. */
+	REQUIRE(tx2_native_releaseable(b) == EBUSY);
 	REQUIRE(tx2_native_resume(b, &binding.ports[i ^ 1], mac[i], until) == EPERM);
 	REQUIRE(tx2_native_resume(b, port, mac[i ^ 1], until) == EPERM);
 	REQUIRE(tx2_native_resume(b, port, mac[i], sbinuptime()) == ETIMEDOUT);
@@ -388,6 +391,7 @@ exercise(int step, if_t first, if_t second)
 		REQUIRE(submit(first, 1) == EACCES);
 		REQUIRE(submit(first, 0) == 0);
 		REQUIRE(tx2_native_epoch(b, &st) == initial && st.link && st.queued > 0);
+		REQUIRE(tx2_native_releaseable(b) == EBUSY);
 		dropped = st.dropped;
 		if (dual)
 			REQUIRE(dual_fifo(first, second) == 0);
@@ -398,6 +402,13 @@ exercise(int step, if_t first, if_t second)
 		REQUIRE(st.dropped > dropped && !(if_getdrvflags(first) & IFF_DRV_RUNNING));
 		REQUIRE(tx2_native_publish(b, 1000, initial) == EINPROGRESS);
 		REQUIRE(blocked(first, 0) == 0);
+		/* Admin-down alone is insufficient. A successful preflight
+		 * leaves the suspended parent intact and able to resume.
+		 */
+		REQUIRE(tx2_native_releaseable(b) == EBUSY);
+		REQUIRE(tx2_native_suspend(b) == 0 && tx2_native_releaseable(b) == 0);
+		REQUIRE(tx2_native_detach(b) == EBUSY);
+		REQUIRE(tx2_native_resume(b, &binding.ports[0], mac[0], sbinuptime() + 60 * SBT_1S) == 0);
 		if (dual)
 			REQUIRE(take_marker(1) == 0);
 		break;
@@ -463,6 +474,8 @@ exercise(int step, if_t first, if_t second)
 	case 8:
 		REQUIRE(st.stopped && !st.suspended && !st.enabled && !st.admin && !st.link && !st.queued);
 		REQUIRE(!(if_getdrvflags(first) & IFF_DRV_RUNNING));
+		if (if_getflags(first) & IFF_UP)
+			REQUIRE(tx2_native_releaseable(b) == EBUSY);
 		REQUIRE(tx2_native_suspend(b) == EALREADY);
 		REQUIRE(tx2_native_resume(b, &binding.ports[0], mac[0], sbinuptime() + SBT_1S) == EALREADY);
 		REQUIRE(tx2_native_publish(b, 1000, current) == ENETDOWN);
@@ -481,7 +494,10 @@ run_step(int step)
 	int error;
 
 	if (step == 9) {
+		REQUIRE(tx2_native_releaseable(&ports[0]) == 0 && tx2_native_releaseable(&ports[1]) == 0);
 		REQUIRE(tx2_native_detach(&ports[1]) == 0 && ports[1].state == NULL);
+		REQUIRE(tx2_native_releaseable(&ports[1]) == EINVAL);
+		REQUIRE(tx2_native_releaseable(&ports[0]) == 0);
 		REQUIRE(tx2_native_detach(&ports[0]) == 0 && ports[0].state == NULL);
 		return (0);
 	}
