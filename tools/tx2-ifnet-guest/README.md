@@ -18,7 +18,7 @@ non-loopback interface up. FreeBSD may print synthetic MACs at attach.
 
 Two simulated measurement records authorize distinct test interfaces.
 The guest immediately stops `oxp1` and enables only `oxp0` for up to
-60 seconds. Each numbered phase checks the following behavior.
+60 seconds per window. Each numbered phase checks the following behavior.
 
 1. With both interfaces requested up, only the first can accept a fresh
    carrier report. A real mbuf remains queued there for the next step.
@@ -26,14 +26,27 @@ The guest immediately stops `oxp1` and enables only `oxp0` for up to
 3. Admin-up rejects a stale report, accepts a current one and handles
    carrier loss and recovery within the same generation.
 4. An ARP request on VLAN 100 elicits a tagged reply from the FreeBSD
-   stack. A foreign jack tag and an unknown VID are rejected. The VLAN
-   child prevents detach even after the parent stops.
-5. After removing the child, another admin-up leaves the stopped parent
-   unable to exchange frames.
-6. Detach the isolated port first, then the original active port. Unload
+   stack. A foreign jack tag and an unknown VID are rejected. Suspend
+   with a queued marker and verify that the FIFO empties, carrier
+   falls and the driver stops while the parent remains administratively up.
+   The suspended interface rejects ordinary enable, traffic and detach.
+5. Bring the parent down and change its MAC. A resume with the original
+   binding must fail and leave the interface suspended.
+6. Restore the MAC. Check that the wrong jack, wrong MAC and an expired
+   deadline are refused. Resume with the parent administratively down.
+   Counters, interface indices and index generations must survive the
+   pause on the same parent and VLAN child. The shell checks both static
+   IPv4 addresses before and after the pause.
+7. Bring the first parent up. Repeat suspend and resume with the parent
+   administratively up. Require a new carrier report before traffic.
+   Repeat the VLAN ARP exchange and check that no queued marker crossed
+   the pause. Stop the parent permanently. Its child prevents detach.
+8. After removing the child, another admin-up leaves the stopped parent
+   unable to exchange frames. Neither suspend nor resume can reopen it.
+9. Detach the isolated port first, then the original active port. Unload
    the test module and check that all test interfaces are gone.
 
-Steps 1 through 5 exercise the stopped second port before and after the
+Steps 1 through 8 exercise the stopped second port before and after the
 first port's checks. The module checks driver flags, carrier, counters,
 RX, TX and FIFO access independently of the administrative `IFF_UP` bit.
 On failure discard the guest. The module can remain pinned to protect
@@ -41,7 +54,7 @@ live callbacks after a partial attach.
 
 ## Two active ports
 
-Both six-step runs passed on 2026-12-23 on the same isolated 26.7 guest
+Both nine-step runs passed on 2026-12-23 on the same isolated 26.7 guest
 at kernel revision `12334a596709`. Use a fresh guest or run this test
 after a successful unload of the default test.
 
@@ -59,8 +72,11 @@ subnets. The test injects both ARP requests before collecting either
 FreeBSD reply. It checks the jack, tag, VLAN and both Ethernet and ARP
 addresses. Each port must reject the other port's tag, unicast destination
 and transmit source. The second reply must remain available after the
-first port stops. Both parents must refuse detach while their VLAN
-children exist. Steps 5 and 6 check terminal stop and complete teardown.
+first port suspends. Step 6 resumes the second parent with `IFF_UP` still
+set while the first remains down. Step 7 repeats the independent replies,
+including the second reply after the first port stops. It also checks
+terminal stop directly from suspend on the second port. Both parents
+must refuse detach while their VLAN children exist.
 
 Both runs use synthetic input. They exercise the FreeBSD Ethernet front
 end and native backend without physical ports, firmware, DMA or firewall

@@ -42,6 +42,10 @@ static struct sx guest_lock;
 SX_SYSINIT(guest_sx, &guest_lock, "tx2 pair");
 static struct tx2_native ports[2], duplicate;
 static struct tx2_native_frame out;
+static struct tx2_port_bindings binding;
+static struct tx2_native_status paused[2];
+static unsigned paused_epoch[2];
+static int parent_index[2], parent_generation[2], child_index[2], child_generation[2];
 static const uint8_t mac[2][6] = { { 2, 0, 0, 0, 0, 1 }, { 2, 0, 0, 0, 0, 3 } };
 static const struct tx2_port_measurement witness[2] = { { 1, 0x8446, 1 }, { 2, 0x8546, 1 } };
 static unsigned initial, down_epoch, completed, second_epoch;
@@ -83,7 +87,6 @@ static int
 attach_pair(void)
 {
 	struct tx2_nwa_init list = { .count = 12, .mux_count = 1 };
-	struct tx2_port_bindings binding;
 	struct tx2_native_status st;
 
 	for (unsigned i = 0; i < TX2_FRAME_PORTS; i++) {
@@ -193,10 +196,10 @@ isolated(if_t ifp)
 	REQUIRE(!(if_getdrvflags(ifp) & IFF_DRV_RUNNING));
 	REQUIRE(blocked(ifp, 1) == 0 && ingress(1, 1, 100, NULL) == ENETDOWN);
 	REQUIRE(tx2_native_epoch(&ports[1], &st) == generation);
-	REQUIRE(st.attached && st.stopped && !st.enabled && !st.admin && !st.link);
+	REQUIRE(st.attached && st.stopped && !st.suspended && !st.enabled && !st.admin && !st.link);
 	REQUIRE(!st.queued && st.rx == before.rx && st.tx == before.tx);
 	if (dual)
-		REQUIRE(st.rx == 1 && st.tx >= 3);
+		REQUIRE(st.rx == 2 && st.tx >= 4);
 	else
 		REQUIRE(!st.rx && !st.tx);
 	return (0);
@@ -269,6 +272,7 @@ vlan_reply(unsigned port)
 			continue;
 		}
 		REQUIRE(error == 0 && matches(port));
+		REQUIRE(out.length != TX2_FRAME_MIN || f[TX2_FRAME_MIN - 1] != 0xa0 + port);
 		REQUIRE(memcmp(f, request[port ^ 1] + 6, 6) != 0);
 		if (memcmp(f, peer + 6, 6) != 0)
 			continue;
@@ -282,6 +286,81 @@ vlan_reply(unsigned port)
 }
 
 static int
+check_child(unsigned i, bool save)
+{
+	if_t child = ifunit_ref(i ? "oxp1.100" : "oxp0.100");
+	int index, generation;
+
+	REQUIRE(child != NULL);
+	index = if_getindex(child);
+	generation = if_getidxgen(child);
+	if_rele(child);
+	if (save) {
+		child_index[i] = index;
+		child_generation[i] = generation;
+	} else
+		REQUIRE(index == child_index[i] && generation == child_generation[i]);
+	return (0);
+}
+
+static int
+suspend_port(if_t ifp, unsigned i)
+{
+	struct tx2_native *b = &ports[i];
+	struct tx2_native_status before, *st = &paused[i];
+	unsigned generation;
+
+	parent_index[i] = if_getindex(ifp);
+	parent_generation[i] = if_getidxgen(ifp);
+	REQUIRE(check_child(i, true) == 0);
+	REQUIRE(submit(ifp, i) == 0);
+	generation = tx2_native_epoch(b, &before);
+	REQUIRE(before.queued && before.admin && before.link && !before.suspended);
+	REQUIRE(tx2_native_suspend(b) == 0);
+	paused_epoch[i] = tx2_native_epoch(b, st);
+	REQUIRE(paused_epoch[i] != generation && st->attached && !st->stopped && st->suspended);
+	REQUIRE(!st->enabled && !st->admin && !st->link && !st->queued);
+	REQUIRE(st->tx >= before.tx && st->rx == before.rx && st->dropped >= before.dropped + before.queued);
+	REQUIRE((if_getflags(ifp) & IFF_UP) && !(if_getdrvflags(ifp) & IFF_DRV_RUNNING));
+	REQUIRE(tx2_native_suspend(b) == EALREADY && tx2_native_detach(b) == EBUSY);
+	REQUIRE(tx2_native_enable(b, sbinuptime() + SBT_1S) == EALREADY);
+	REQUIRE(tx2_native_publish(b, 1000, generation) == ENETDOWN);
+	REQUIRE(blocked(ifp, i) == 0 && ingress(i, i, 100, NULL) == ENETDOWN);
+	return (0);
+}
+
+static int
+resume_port(if_t ifp, unsigned i, bool up)
+{
+	struct tx2_native *b = &ports[i];
+	const struct tx2_frame_port *port = &binding.ports[i];
+	struct tx2_native_status st;
+	sbintime_t until = sbinuptime() + 60 * SBT_1S;
+	unsigned current;
+
+	REQUIRE(if_getindex(ifp) == parent_index[i] && if_getidxgen(ifp) == parent_generation[i]);
+	REQUIRE(check_child(i, false) == 0 && !!(if_getflags(ifp) & IFF_UP) == up);
+	REQUIRE(tx2_native_resume(b, &binding.ports[i ^ 1], mac[i], until) == EPERM);
+	REQUIRE(tx2_native_resume(b, port, mac[i ^ 1], until) == EPERM);
+	REQUIRE(tx2_native_resume(b, port, mac[i], sbinuptime()) == ETIMEDOUT);
+	REQUIRE(blocked(ifp, i) == 0);
+	REQUIRE(tx2_native_resume(b, port, mac[i], until) == 0);
+	REQUIRE(tx2_native_resume(b, port, mac[i], until) == EALREADY);
+	current = tx2_native_epoch(b, &st);
+	REQUIRE(current != paused_epoch[i] && st.attached && !st.stopped && !st.suspended);
+	REQUIRE(st.enabled && st.admin == up && !st.link && !st.queued);
+	REQUIRE(st.rx == paused[i].rx && st.tx == paused[i].tx && st.dropped == paused[i].dropped);
+	REQUIRE(!!(if_getdrvflags(ifp) & IFF_DRV_RUNNING) == up);
+	REQUIRE(tx2_native_publish(b, 1000, paused_epoch[i]) == EINPROGRESS);
+	REQUIRE(blocked(ifp, i) == 0);
+	if (up)
+		REQUIRE(tx2_native_publish(b, i ? 2500 : 1000, current) == 0);
+	else
+		REQUIRE(tx2_native_publish(b, 1000, current) == EINPROGRESS);
+	return (0);
+}
+
+static int
 exercise(int step, if_t first, if_t second)
 {
 	struct tx2_native_status st;
@@ -289,10 +368,11 @@ exercise(int step, if_t first, if_t second)
 	unsigned current;
 
 	REQUIRE(if_getindex(first) != if_getindex(second));
-	REQUIRE(!memcmp(if_getlladdr(first), mac[0], 6) && !memcmp(if_getlladdr(second), mac[1], 6));
-	if (!dual || step == 5)
+	REQUIRE((memcmp(if_getlladdr(first), mac[0], 6) != 0) == (step == 5));
+	REQUIRE(!memcmp(if_getlladdr(second), mac[1], 6));
+	if (!dual || step == 8)
 		REQUIRE(isolated(second) == 0);
-	else if (step > 1) {
+	else if ((step > 1 && step <= 4) || step == 7) {
 		REQUIRE(tx2_native_epoch(&ports[1], &st) == second_epoch && st.admin && st.link);
 		REQUIRE(if_getlinkstate(second) == LINK_STATE_UP && if_getbaudrate(second) == 2500000000ULL);
 	}
@@ -334,32 +414,64 @@ exercise(int step, if_t first, if_t second)
 		REQUIRE(if_getlinkstate(first) == LINK_STATE_UP);
 		break;
 	case 4:
-		REQUIRE(st.admin && st.link && st.enabled && st.rx == 0);
+	case 7:
+		if (step == 7) {
+			REQUIRE(st.admin && !st.link && current != paused_epoch[0]);
+			REQUIRE(tx2_native_publish(b, 1000, current) == 0);
+			/* Also resume an administratively up first port in both profiles. */
+			REQUIRE(suspend_port(first, 0) == 0 && resume_port(first, 0, true) == 0);
+			current = tx2_native_epoch(b, &st);
+		}
+		REQUIRE(st.admin && st.link && st.enabled && st.rx == (step == 7 ? 1 : 0));
 		/* Inject both before polling either response. */
 		REQUIRE(vlan_request(0) == 0);
 		if (dual)
 			REQUIRE(vlan_request(1) == 0);
 		REQUIRE(vlan_reply(0) == 0);
-		REQUIRE(tx2_native_epoch(b, &st) == current && st.rx == 1 && st.link);
-		REQUIRE(tx2_native_stop(b) == 0);
-		REQUIRE(tx2_native_detach(b) == EBUSY && b->state != NULL);
+		REQUIRE(tx2_native_epoch(b, &st) == current && st.rx == (step == 7 ? 2 : 1) && st.link);
+		if (step == 4)
+			REQUIRE(suspend_port(first, 0) == 0);
+		else {
+			REQUIRE(tx2_native_stop(b) == 0);
+			REQUIRE(tx2_native_detach(b) == EBUSY && b->state != NULL);
+		}
 		if (dual) {
 			REQUIRE(vlan_reply(1) == 0);
-			REQUIRE(tx2_native_epoch(&ports[1], &st) == second_epoch && st.rx == 1 && st.link);
-			REQUIRE(tx2_native_stop(&ports[1]) == 0);
-			REQUIRE(tx2_native_detach(&ports[1]) == EBUSY && ports[1].state != NULL);
+			REQUIRE(tx2_native_epoch(&ports[1], &st) == second_epoch && st.link);
+			REQUIRE(suspend_port(second, 1) == 0);
+			if (step == 7) {
+				REQUIRE(tx2_native_stop(&ports[1]) == 0);
+				REQUIRE(tx2_native_detach(&ports[1]) == EBUSY && ports[1].state != NULL);
+			}
 		}
 		break;
 	case 5:
-		REQUIRE(st.stopped && !st.enabled && !st.admin && !st.link && !st.queued);
+		/* Even a down parent must retain its originally measured MAC. */
+		REQUIRE(!(if_getflags(first) & IFF_UP));
+		REQUIRE(tx2_native_resume(b, &binding.ports[0], mac[0], sbinuptime() + SBT_1S) == EPERM);
+		tx2_native_status(b, &st);
+		REQUIRE(st.suspended && !st.enabled && !st.admin && !st.link && !st.queued);
+		REQUIRE(blocked(first, 0) == 0);
+		break;
+	case 6:
+		REQUIRE(resume_port(first, 0, false) == 0);
+		if (dual) {
+			REQUIRE(resume_port(second, 1, true) == 0);
+			second_epoch = tx2_native_epoch(&ports[1], &st);
+		}
+		break;
+	case 8:
+		REQUIRE(st.stopped && !st.suspended && !st.enabled && !st.admin && !st.link && !st.queued);
 		REQUIRE(!(if_getdrvflags(first) & IFF_DRV_RUNNING));
+		REQUIRE(tx2_native_suspend(b) == EALREADY);
+		REQUIRE(tx2_native_resume(b, &binding.ports[0], mac[0], sbinuptime() + SBT_1S) == EALREADY);
 		REQUIRE(tx2_native_publish(b, 1000, current) == ENETDOWN);
 		REQUIRE(blocked(first, 0) == 0);
 		break;
 	default:
 		return (EINVAL);
 	}
-	return (dual && step < 4 ? 0 : isolated(second));
+	return (dual && step < 7 ? 0 : isolated(second));
 }
 
 static int
@@ -368,7 +480,7 @@ run_step(int step)
 	if_t first, second;
 	int error;
 
-	if (step == 6) {
+	if (step == 9) {
 		REQUIRE(tx2_native_detach(&ports[1]) == 0 && ports[1].state == NULL);
 		REQUIRE(tx2_native_detach(&ports[0]) == 0 && ports[0].state == NULL);
 		return (0);
@@ -392,7 +504,7 @@ guest_step(SYSCTL_HANDLER_ARGS)
 	if (error != 0 || req->newptr == NULL)
 		return (error);
 	sx_xlock(&guest_lock);
-	if (!ready || step <= 0 || step > 6 || (unsigned)step != completed + 1)
+	if (!ready || step <= 0 || step > 9 || (unsigned)step != completed + 1)
 		error = EINVAL;
 	else if ((error = run_step(step)) == 0)
 		completed++;
@@ -425,7 +537,7 @@ guest_event(module_t mod __unused, int event, void *arg __unused)
 		return (error);
 	case MOD_QUIESCE:
 	case MOD_UNLOAD:
-		return (completed == 6 ? 0 : EBUSY);
+		return (completed == 9 ? 0 : EBUSY);
 	case MOD_SHUTDOWN:
 		return (0);
 	default:

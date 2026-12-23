@@ -58,6 +58,19 @@ check_media() {
         END { exit !(medium && carrier && count == 1 && auto) }'
 }
 
+check_address() {
+    ifconfig "$1" | awk -v ip="$2" '$1 == "inet" && $2 == ip { found++ } END { exit found != 1 }'
+}
+
+check_addresses() {
+    check_address oxp0 198.51.100.1
+    check_address oxp0.100 192.0.2.1
+    if [ "$dual" = 1 ]; then
+        check_address oxp1 198.51.100.5
+        check_address oxp1.100 192.0.2.5
+    fi
+}
+
 check_absent
 make WITH_CTF=1 SYSDIR="$SYSDIR" TX2_GUEST_DUAL="$dual" clean
 make WITH_CTF=1 SYSDIR="$SYSDIR" TX2_GUEST_DUAL="$dual"
@@ -102,31 +115,55 @@ if [ "$dual" = 0 ]; then
 fi
 step 3
 check_media oxp0 '1000baseT <full-duplex>'
+ifconfig oxp0 inet 198.51.100.1/30
 ifconfig oxp0.100 create
 ifconfig oxp0.100 inet 192.0.2.1/30 up
 if [ "$dual" = 1 ]; then
+    ifconfig oxp1 inet 198.51.100.5/30
     ifconfig oxp1.100 create
     ifconfig oxp1.100 inet 192.0.2.5/30 up
 fi
 sleep 1
 check_media oxp0.100 '1000baseT <full-duplex>'
+check_addresses
 step 4
+check_media oxp0 none
+check_media oxp1 none
+check_addresses
+ifconfig oxp0 down
+original=$(ifconfig oxp0 | awk '$1 == "ether" {print $2; exit}')
+test -n "$original"
+test "${original##*:}" != 0a
+ifconfig oxp0 ether "${original%:*}:0a"
+step 5
+ifconfig oxp0 ether "$original"
+step 6
+check_media oxp0 none
+if [ "$dual" = 1 ]; then
+    check_media oxp1 '2500Base-T <full-duplex>'
+fi
+check_addresses
+ifconfig oxp0 up
+step 7
+check_addresses
 check_media oxp0 none
 check_media oxp1 none
 if [ "$dual" = 1 ]; then
     ifconfig oxp1.100 inet 192.0.2.5 delete
     ifconfig oxp1.100 destroy
+    ifconfig oxp1 inet 198.51.100.5 delete
     ifconfig oxp1 down
     ifconfig oxp1 up
 fi
 ifconfig oxp0.100 inet 192.0.2.1 delete
 ifconfig oxp0.100 destroy
+ifconfig oxp0 inet 198.51.100.1 delete
 ifconfig oxp0 down
 ifconfig oxp0 up
-step 5
+step 8
 ifconfig oxp0 down
 ifconfig oxp1 down
-step 6
+step 9
 kldunload tx2_guest_pair
 check_absent
 if [ "$dual" = 1 ]; then
