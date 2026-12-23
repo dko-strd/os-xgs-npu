@@ -23,7 +23,7 @@ struct tx2_session {
 	struct tx2_ingress ingress;
 	struct tx2_rest_memory after;
 	volatile unsigned go;
-	unsigned jack, speed, attempts;
+	unsigned jack, speed, attempts, slot_jack;
 	int last_error;
 };
 
@@ -203,6 +203,8 @@ tx2_session_run(struct tx2_softc *sc, struct tx2_session *s, struct tx2_fabric *
 	c->iq_enabled = c->changed = false;
 	c->error = c->stop = c->backend = 0;
 	memset(&c->dp, 0, sizeof(c->dp));
+	/* A later net_check can select another jack without replacing this RX image. */
+	s->slot_jack = jack;
 	memset(&s->after, 0, sizeof(s->after));
 	c->dp.duplex.rx = &c->dp.rx;
 	c->dp.rx.master_off = true;

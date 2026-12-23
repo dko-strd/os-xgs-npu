@@ -118,13 +118,16 @@ tx2_net_status(SYSCTL_HANDLER_ARGS)
 		    (uintmax_t)b.dropped, s->after.packets, c->posts, c->completions,
 		    (uintmax_t)c->next.packet, r->stopped, r->idle, r->master_off, r->drained,
 		    r->synced, dp->failed_reg, (uintmax_t)dp->last_word);
-		if (dp->observed)
-			sbuf_printf(sb, "\nlast_q=%u len=%u tag_ok=%d header_ok=%d source_ok=%d tagged=%d",
+		/* A final EAGAIN from tx2_stream_copy can overwrite an earlier observation. */
+		if (dp->observed && s->slot_jack && s->slot_jack <= TX2_FRAME_PORTS &&
+		    be64dec(dp->slot) && !memcmp(dp->slot, dp->other, sizeof(dp->slot)))
+			sbuf_printf(sb, "\nlast_q=%u len=%u tag_ok=%d header_ok=%d source_ok=%d tagged=%d "
+			    "slot_jack=%u",
 			    dp->q, be64dec(dp->slot) < 4096 ? (unsigned)be64dec(dp->slot) : 0,
-			    s->jack && be16dec(dp->slot + 16) == tx2_ports_hypothesis[s->jack - 1],
+			    be16dec(dp->slot + 16) == tx2_ports_hypothesis[s->slot_jack - 1],
 			    (le64dec(dp->slot + 8) & ~(3ULL << 18)) == (0x8003ULL << 48),
 			    !memcmp(dp->slot + TX2_FRAME_RX_PREFIX + 6, c->trial->duplex.evidence.peer_mac, 6),
-			    tx2_frame_tag_bytes(dp->slot + TX2_FRAME_RX_PREFIX) != 0);
+			    tx2_frame_tag_bytes(dp->slot + TX2_FRAME_RX_PREFIX) != 0, s->slot_jack);
 		for (unsigned i = 0; i < TX2_RINGS_COUNT; i++)
 			if (c->next.count[i] || dp->duplex.received[i])
 				sbuf_printf(sb, " oq%u=%u/%u/%u", i, dp->duplex.received[i],
