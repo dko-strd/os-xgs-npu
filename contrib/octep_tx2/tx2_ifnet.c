@@ -22,6 +22,7 @@
 #include <sys/sysctl.h>
 
 #include <net/if.h>
+#include <net/if_media.h>
 #include <net/if_var.h>
 #include <net/if_private.h>	/* if_bridge and if_lagg, as in octep_dp.c */
 #include <net/if_types.h>
@@ -42,6 +43,7 @@ static MALLOC_DEFINE(M_TX2IF, "tx2if", "TX2 Ethernet port");
 struct tx2_ifnet {
 	if_t ifp;
 	struct mtx lock;
+	struct ifmedia media;
 	struct tx2_ifnet_ops ops;
 	void *arg;
 	struct tx2_frame_port port;
@@ -64,6 +66,37 @@ tx2_carrier(struct tx2_ifnet *p, unsigned mbps)
 	p->link = mbps != 0;
 	if_setbaudrate(p->ifp, (uint64_t)mbps * 1000000);
 	if_link_state_change(p->ifp, p->link ? LINK_STATE_UP : LINK_STATE_DOWN);
+}
+
+/* As in octep_dp_media_status(), report the published link. The TX2
+ * owner accepts only full duplex. A cage's speed cannot identify its
+ * module. Keep its baud rate and leave the medium unknown.
+ */
+static void
+tx2_media_status(if_t ifp, struct ifmediareq *ifmr)
+{
+	struct tx2_ifnet *p = if_getsoftc(ifp);
+	int subtype = IFM_UNKNOWN;
+
+	ifmr->ifm_status = IFM_AVALID;
+	ifmr->ifm_active = IFM_ETHER | IFM_NONE;
+	if (p == NULL)
+		return;
+	mtx_lock(&p->lock);
+	if (!p->closing && p->running && p->link &&
+	    (if_getflags(ifp) & (IFF_UP | IFF_DYING)) == IFF_UP) {
+		if (p->port.jack <= 8) {
+			switch (if_getbaudrate(ifp)) {
+			case IF_Mbps(10ULL):   subtype = IFM_10_T; break;
+			case IF_Mbps(100ULL):  subtype = IFM_100_TX; break;
+			case IF_Mbps(1000ULL): subtype = IFM_1000_T; break;
+			case IF_Mbps(2500ULL): subtype = IFM_2500_T; break;
+			}
+		}
+		ifmr->ifm_status |= IFM_ACTIVE;
+		ifmr->ifm_active = IFM_ETHER | subtype | IFM_FDX;
+	}
+	mtx_unlock(&p->lock);
 }
 
 /* A bridge can request promiscuous mode even while the port is down. */
@@ -219,6 +252,12 @@ tx2_ioctl(if_t ifp, u_long cmd, caddr_t data)
 		/* RX consults the current link-layer memberships under epoch. */
 		error = 0;
 		break;
+	case SIOCGIFMEDIA:
+	case SIOCGIFXMEDIA:
+		/* The immutable media list stays pinned through copyout. */
+		error = ifmedia_ioctl(ifp, (struct ifreq *)data, &p->media, cmd);
+		break;
+	case SIOCSIFMEDIA:
 	case SIOCSIFCAP:
 	case SIOCSLANPCP:
 		error = EOPNOTSUPP;
@@ -452,6 +491,9 @@ tx2_ifnet_attach(struct tx2_ifnet **out, const struct tx2_port_bindings *binding
 		if_free(ifp);
 		return (error);
 	}
+	ifmedia_init(&p->media, 0, NULL, tx2_media_status);
+	ifmedia_add(&p->media, IFM_ETHER | IFM_AUTO, 0, NULL);
+	ifmedia_set(&p->media, IFM_ETHER | IFM_AUTO);
 	if_setsoftc(ifp, p);
 	if_setflags(ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST);
 	if_setinitfn(ifp, tx2_init);
@@ -529,6 +571,7 @@ tx2_ifnet_detach(struct tx2_ifnet **handle)
 	pause("tx2fib", MAX(1, (int)((ms + 100) * (uint64_t)hz / 1000)));
 	NET_EPOCH_WAIT();
 	ether_ifdetach(p->ifp);
+	ifmedia_removeall(&p->media);
 	if_free(p->ifp);
 	mtx_destroy(&p->lock);
 	free(p, M_TX2IF);
