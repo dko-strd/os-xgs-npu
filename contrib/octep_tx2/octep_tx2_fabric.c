@@ -11,6 +11,7 @@
  */
 #include "tx2_lane_io.h"
 #include "tx2_late.h"
+#include "tx2_lan_ports.h"
 #include <sys/sbuf.h>
 
 #ifdef TX2_VLAN
@@ -22,7 +23,7 @@ static struct tx2_lane_receipt receipt[4];
 static bool pinned;
 static int last_error;
 
-enum tx2_jack_op { TX2_HANDOFF, TX2_SENSE, TX2_PREPARE, TX2_MOVED, TX2_BIND };
+enum tx2_jack_op { TX2_HANDOFF, TX2_SENSE, TX2_PREPARE, TX2_MOVED, TX2_BIND, TX2_RESELECT };
 
 static int
 tx2_handoff(struct tx2_softc *sc, struct tx2_fabric *f)
@@ -166,6 +167,27 @@ tx2_jack_bind(struct tx2_softc *sc, struct tx2_fabric *f, unsigned jack)
 	return (0);
 }
 
+/* Only change the host's cable selection. The memory audit still needs
+ * f->last from the previous session, even after several cable moves.
+ */
+static int
+tx2_jack_reselect(struct tx2_softc *sc, struct tx2_fabric *f, unsigned speed)
+{
+	struct tx2_jacks_target t = tx2_target(sc, f);
+	int error;
+
+	t.jack = f->last_check;
+	if ((f->lane.phase != TX2_RPC_LANE_IDLE && f->lane.phase != TX2_RPC_LANE_FINISHED) ||
+	    !tx2_lan_reselect(&f->measured, &t, f->pending, &f->sample, speed))
+		return (EPERM);
+	if ((error = tx2_fabric_links(sc, f, t.jack)))
+		return (error);
+	if (!tx2_lan_reselect(&f->measured, &t, f->pending, &f->sample, speed))
+		return (ENOLINK);
+	f->cable = t.jack;
+	return (0);
+}
+
 static int
 tx2_fabric_step(SYSCTL_HANDLER_ARGS)
 {
@@ -176,7 +198,7 @@ tx2_fabric_step(SYSCTL_HANDLER_ARGS)
 	error = sysctl_handle_int(oidp, &value, 0, req);
 	if (error || req->newptr == NULL)
 		return (error);
-	if (value <= 0 || (arg2 != TX2_MOVED && value > TX2_FRAME_PORTS))
+	if (value <= 0 || (arg2 != TX2_MOVED && arg2 != TX2_RESELECT && value > TX2_FRAME_PORTS))
 		return (EINVAL);
 	if (!sx_try_xlock(&sc->lock))
 		return (EBUSY);
@@ -199,6 +221,9 @@ tx2_fabric_step(SYSCTL_HANDLER_ARGS)
 			break;
 		case TX2_BIND:
 			error = tx2_jack_bind(sc, f, value);
+			break;
+		case TX2_RESELECT:
+			error = tx2_jack_reselect(sc, f, value);
 			break;
 		default:
 			error = EINVAL;
@@ -273,7 +298,8 @@ tx2_fabric_register(struct tx2_softc *sc)
 		[TX2_SENSE] = { "jack_sense", "Check all link states and the selected jack speed" },
 		[TX2_PREPARE] = { "jack_prepare", "Open one empty isolated jack and take a baseline" },
 		[TX2_MOVED] = { "jack_moved", "Attest the direct cable move and peer full-duplex speed in Mbps" },
-		[TX2_BIND] = { "jack_bind", "Run the four LIF RPCs once for the attested jack" }
+		[TX2_BIND] = { "jack_bind", "Run the four LIF RPCs once for the attested jack" },
+		[TX2_RESELECT] = { "jack_reselect", "Attest peer Mbps after jack_sense on a previously measured jack" }
 	};
 	struct sysctl_oid_list *top = SYSCTL_CHILDREN(device_get_sysctl_tree(sc->dev));
 

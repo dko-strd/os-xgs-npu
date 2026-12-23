@@ -11,7 +11,7 @@
 #ifndef XGS_TX2_LAN_PORTS_H
 #define XGS_TX2_LAN_PORTS_H
 
-#include "tx2_jacks.h"
+#include "tx2_carrier.h"
 
 static inline bool
 tx2_lan_ports(const struct tx2_port_bindings *b, const struct tx2_lif_bank *bank,
@@ -49,6 +49,22 @@ tx2_lan_ports(const struct tx2_port_bindings *b, const struct tx2_lif_bank *bank
 			return (false);
 	*out = active;
 	return (true);
+}
+
+/* Moving the same isolated peer back to a measured jack never opens a
+ * new LIF. Both endpoints must still belong to this exact inventory.
+ * The owner checks the cached sample and a second scan under the PF lock.
+ */
+static inline bool
+tx2_lan_reselect(const struct tx2_port_bindings *b, const struct tx2_jacks_target *t,
+    unsigned pending, const struct tx2_attr_set *sample, unsigned peer_speed)
+{
+	struct tx2_frame_port port;
+
+	return (t && t->isolated && !pending && t->previous != t->jack && peer_speed &&
+	    tx2_lan_ports(b, t->bank, t->list, t->inventory, t->epoch, t->previous, &port) &&
+	    tx2_lan_ports(b, t->bank, t->list, t->inventory, t->epoch, t->jack, &port) &&
+	    tx2_carrier_result(sample, t->jack, peer_speed) == 0);
 }
 
 #endif
