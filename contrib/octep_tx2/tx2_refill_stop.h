@@ -51,10 +51,11 @@ tx2_refill_audit(struct tx2_softc *sc, struct tx2_refill *h)
 		    !tx2_storage_list(list->memory, list->size / sizeof(struct tx2_oq_desc),
 		    data->iova, data->size))
 			return (EIO);
-		error = tx2_park_memory(&h->ring, q, data->memory, data->size, &h->port,
-		    h->c.trial->duplex.evidence.peer_mac, &h->report[q]);
+		error = tx2_park_sources(&h->ring, q, data->memory, data->size, &h->sources,
+		    &h->report[q]);
 		if (error || h->report[q].packets != o->completed - o->clean) {
 			h->last_q = q;
+			h->last_slot = h->report[q].last_slot;
 			return (error ? error : EPROTO);
 		}
 		copies += o->clean;

@@ -97,6 +97,11 @@ tx2_lan_check(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f, uns
 		return (EIO);
 	memset(r, 0, sizeof(*r));
 	r->hw.port = port;
+	r->hw.sources.binding.count = 1;
+	r->hw.sources.binding.ports[0] = port;
+	memcpy(r->hw.sources.peer[jack - 1], f->trial->duplex.evidence.peer_mac, 6);
+	if (!tx2_sources_valid(&r->hw.sources))
+		return (EPERM);
 	r->fabric = f;
 	r->target = (struct tx2_carrier_target){
 		.measured = &f->measured, .proof = &f->lane.bank.ports[jack - 1],
@@ -176,6 +181,8 @@ tx2_lan_input(struct tx2_softc *sc, struct tx2_running *r, unsigned q)
 			break;
 		if (error || (error = tx2_refill_copy(sc, h, &t)))
 			return (error);
+		if (h->last_jack != r->target.jack)
+			return (EPROTO);
 		error = tx2_running_fresh(sc, r) ?
 		    tx2_native_rx(&c->port, c->dp.slot, sizeof(c->dp.slot)) : ENETDOWN;
 		if (error == EACCES || error == ENETDOWN || error == ENOBUFS) {
@@ -257,7 +264,7 @@ tx2_lan_poll(struct tx2_softc *sc, struct tx2_lan *s)
 				return (error);
 			if (!tx2_running_fresh(sc, r))
 				break;
-			error = tx2_refill_send(sc, h, r->target.proof->mac);
+			error = tx2_refill_send(sc, h, &h->port, r->target.proof->mac);
 			if (error)
 				return (error);
 			switch (be16dec(frame + 12 + tx2_frame_tag_bytes(frame))) {

@@ -141,7 +141,7 @@ tx2_cycle_retire(struct tx2_softc *sc, struct tx2_cycle *c)
  */
 static int
 tx2_cycle_stage(struct tx2_softc *sc, struct tx2_cycle *c, unsigned slot,
-    const struct tx2_frame_port *port, const uint8_t mac[6])
+    const struct tx2_frame_port *port, const uint8_t mac[6], const uint8_t peer[6])
 {
 	const struct tx2_buffer *iq = &sc->lab.arena->region[TX2_BUF_IQ];
 	const struct tx2_buffer *tx = &sc->lab.arena->region[TX2_BUF_TX];
@@ -158,7 +158,7 @@ tx2_cycle_stage(struct tx2_softc *sc, struct tx2_cycle *c, unsigned slot,
 	    iq->size != TX2_IQ_DESCS * TX2_IQ_INSTR_BYTES || tx->size != TX2_OQ_PAGE_BYTES ||
 	    tx2_engine_guard(sc, true))
 		return (EPERM);
-	if (!(f->frame[0] & 1) && memcmp(f->frame, c->trial->duplex.evidence.peer_mac, 6))
+	if (!peer || (!(f->frame[0] & 1) && memcmp(f->frame, peer, 6)))
 		return (EACCES);
 	error = tx2_linear_prepare(img, map, tx->iova, port, mac, f->frame, f->length);
 	if (error)
@@ -214,7 +214,7 @@ tx2_cycle_post(struct tx2_softc *sc, struct tx2_cycle *c,
 
 	if (c->posts >= TX2_CYCLE_TX_LIMIT)
 		return (EPERM);
-	if ((error = tx2_cycle_stage(sc, c, c->posts, port, mac)) ||
+	if ((error = tx2_cycle_stage(sc, c, c->posts, port, mac, c->trial->duplex.evidence.peer_mac)) ||
 	    (error = tx2_cycle_kick(sc, c)) || (error = tx2_cycle_retire(sc, c)))
 		return (error);
 	switch (be16dec(f->frame + 12 + tx2_frame_tag_bytes(f->frame))) {

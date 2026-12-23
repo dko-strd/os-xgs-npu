@@ -61,6 +61,8 @@ tx2_lan_action(SYSCTL_HANDLER_ARGS)
 			tx2_active_lane = &s->run.fabric->lane;
 			tx2_mb_packet = c->changed ? c->next.packet : c->old.packet;
 			error = tx2_lan_park(sc, s);
+			if (s->run.fabric->fault)
+				c->fault = true;
 		}
 	} else if ((f = tx2_fabric_owner(sc)) == NULL)
 		error = EBUSY;

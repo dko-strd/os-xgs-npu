@@ -30,10 +30,11 @@ struct tx2_refill {
 	struct tx2_recycle ring;
 	struct tx2_park_report report[TX2_RINGS_COUNT];
 	struct tx2_frame_port port;
+	struct tx2_sources sources;
 	struct tx2_recycle_tx_sample last_tx;
 	struct tx2_recycle_rx_sample last_rx;
 	uint32_t floor[TX2_RINGS_COUNT];
-	unsigned copies, grants, high, wraps, late, last_q, last_slot, step;
+	unsigned copies, grants, high, wraps, late, last_q, last_slot, last_jack, step;
 	volatile unsigned credited;
 };
 
@@ -137,6 +138,7 @@ tx2_refill_copy(struct tx2_softc *sc, struct tx2_refill *h, const struct tx2_rec
 	int error;
 
 	h->step = 2;
+	h->last_jack = 0;
 	if (!tx2_recycle_match(r, t, TX2_RECYCLE_RX) || !dp->rx_handed ||
 	    q >= TX2_RINGS_COUNT || t->sequence != r->oq[q].clean ||
 	    t->slot != t->sequence % TX2_OQ_DESCS || t->sequence >= r->oq[q].completed ||
@@ -172,8 +174,7 @@ tx2_refill_copy(struct tx2_softc *sc, struct tx2_refill *h, const struct tx2_rec
 			continue;
 		}
 		h->step = 3;
-		if (!tx2_frame_parse_rx(dp->slot, sizeof(dp->slot), &h->port, 1, &frame) ||
-		    memcmp(frame.frame + 6, h->c.trial->duplex.evidence.peer_mac, 6) ||
+		if (!tx2_sources_rx(&h->sources, dp->slot, sizeof(dp->slot), &frame) ||
 		    !tx2_park_empty(buf + TX2_OQ_BUFSIZE, TX2_OQ_STRIDE_MIN - TX2_OQ_BUFSIZE) ||
 		    !tx2_engine_pair(sc, q, false, true) ||
 		    tx2_engine_read(sc, tx2_rings_offset(q, TX2_OUT_CNTS0), &ctl) ||
@@ -189,10 +190,12 @@ tx2_refill_copy(struct tx2_softc *sc, struct tx2_refill *h, const struct tx2_rec
 		mb();
 		if (error)
 			return (error);
-		error = tx2_recycle_rx_done(r, t, dp->slot, sizeof(dp->slot), &h->port, 1,
+		error = tx2_recycle_rx_done(r, t, dp->slot, sizeof(dp->slot),
+		    h->sources.binding.ports, h->sources.binding.count,
 		    TX2_RECYCLE_POSTREAD | TX2_RECYCLE_COPIED | TX2_RECYCLE_CLEARED |
 		    TX2_RECYCLE_PREREAD | TX2_RECYCLE_FENCED);
 		if (!error) {
+			h->last_jack = frame.jack;
 			h->copies++;
 			if (t->slot == TX2_OQ_DESCS - 1)
 				h->wraps++;
@@ -263,24 +266,26 @@ tx2_refill_grant(struct tx2_softc *sc, struct tx2_refill *h, unsigned q)
  * and the entire page must be CPU-owned and clear at each new stage.
  */
 static int
-tx2_refill_send(struct tx2_softc *sc, struct tx2_refill *h, const uint8_t mac[6])
+tx2_refill_send(struct tx2_softc *sc, struct tx2_refill *h,
+    const struct tx2_frame_port *port, const uint8_t mac[6])
 {
 	struct tx2_cycle *c = &h->c;
 	const struct tx2_buffer *iq = &sc->lab.arena->region[TX2_BUF_IQ];
 	const struct tx2_buffer *tx = &sc->lab.arena->region[TX2_BUF_TX];
+	const uint8_t *peer = tx2_sources_peer(&h->sources, port);
 	struct tx2_recycle_ticket t;
 	uint8_t *entry;
 	sbintime_t until;
 	int error;
 
 	h->step = 6;
-	if (c->dp.tx_handed || c->posts != h->ring.retired || tx2_engine_guard(sc, true) ||
+	if (!peer || c->dp.tx_handed || c->posts != h->ring.retired || tx2_engine_guard(sc, true) ||
 	    !tx2_storage_empty(tx->memory, tx->size) || tx2_refill_in(sc, &h->last_tx, true))
 		return (EIO);
 	error = tx2_recycle_stage(&h->ring, h->last_tx, &t);
 	if (error)
 		return (error);
-	error = tx2_cycle_stage(sc, c, t.slot, &h->port, mac);
+	error = tx2_cycle_stage(sc, c, t.slot, port, mac, peer);
 	if (error)
 		return (error);
 	mb();
