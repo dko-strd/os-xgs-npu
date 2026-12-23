@@ -5,7 +5,7 @@
     driver     octep_tx2_offer and companions (lab only)
     platforms  xgs1ul, xgs1ul_4x80, xgs2u, xgs2ub
     hardware   XGS 4500r1 under SFOS and OPNsense 26.7
-    state      Port1 and Port2 ARP, IPv6 discovery, TCP/UDP, 802.1Q and local PF in bounded tests
+    state      Port1 through Port8 at 1 Gbit/s, one at a time. VLAN and local PF on Port1 and Port2.
 
 ## XGS 4500r1 under SFOS
 
@@ -30,10 +30,15 @@ seven SoC ports. The status in `/sys/kernel/nwa_pports/status` was 1 (ports crea
 | PortF3 | pport_l5 | 3 |
 | PortF4 | pport_l4 | 2 |
 
-These are software interface indices. Isolated ingress established packet tags
-`0x8446` for Port1 and `0x8546` for Port2 on the XGS 4500r1. The host
-bound all 16 enabled `177d:b203` virtual functions to `vfio-pci`. The NPU logged 16 rings for
-VF0, one per VFx and 16 VFs in its SDP negotiation. Assigning a VF to each jack would not
+These are software interface indices. On the XGS 4500r1, separate
+FreeBSD ingress tests measured `0x8446` on Port1, `0x8546` on Port2
+and [`0x8646` through `0x8b46`](../octeontx/tx2-lab.md#ports-3-through-8-on-2026-12-23)
+in steps of `0x100` on Port3 through Port8. The four SFP+ jacks
+still need packet measurements.
+
+The SFOS host bound all 16 enabled `177d:b203` virtual functions to
+`vfio-pci`. The NPU logged 16 rings for VF0, one per VFx and 16 VFs
+in its SDP negotiation. Assigning a VF to each jack would not
 reproduce the observed interface structure.
 
 ### Two different readiness checks
@@ -54,11 +59,13 @@ reproduce the observed interface structure.
   the later FreeBSD preflight was also zero.
 
 Keep the CN83XX probe restricted to `177d:a300`. On the XGS 4500r1 an
-isolated peer exchanged application data with FreeBSD on
-[Port1](../octeontx/tx2-lab.md#port1-traffic-on-2026-12-22) and
-[Port2](../octeontx/tx2-lab.md#port2-on-the-same-target) in separate sessions.
-Sustained traffic, SFP+ operation, port isolation and OPNsense firewall
-enforcement still need physical tests.
+isolated peer exchanged TCP and UDP data with FreeBSD over IPv4 and
+IPv6 on [Port1](../octeontx/tx2-lab.md#port1-traffic-on-2026-12-22),
+[Port2](../octeontx/tx2-lab.md#port2-on-the-same-target) and
+[Ports 3 through 8](../octeontx/tx2-lab.md#ports-3-through-8-on-2026-12-23)
+in separate sessions at 1 Gbit/s full duplex. Higher link speeds,
+SFP+ operation, sustained simultaneous traffic, port isolation and
+OPNsense firewall enforcement still need physical tests.
 
 ### Reading the PCI status
 
@@ -325,10 +332,11 @@ The accompanying `soc_agent.h` defines a two-byte port tag and 64 bytes of
 metadata. These Marvell files carry limited-use notices. Only interface
 observations are recorded here.
 
-The internal tag layout is a hypothesis for future packet tests. Neither
-its byte order across the PCIe interface nor the value associated with a
-particular physical jack has been measured. Compare the returned NetAgent
-tags with isolated ingress on each jack before assigning any interfaces.
+The [first physical ARP reply](#first-physical-arp-reply) later
+confirmed the two-byte tag in network order at RX buffer offset 16.
+This observation does not establish how the switch constructs every
+bit of the tag. Compare NetAgent's value with isolated ingress on each
+jack before assigning an interface.
 
 ### Reproducing the diagnostics
 
@@ -749,7 +757,8 @@ interface isolation or firewall behaviour were tested in this run.
   forms port names in .text 0x14f0–0x1546 and 0x158f–0x15ae.
   Its link event code (0x77b–0x8dc) consumes cached state from
   `mv_nwa_host.ko` (0x1d1f–0x1e07). This uses a combined query.
-  Treat a single STATE result separately until link transitions are measured.
+  The [Port2 cable move](../octeontx/tx2-lab.md#port2-on-the-same-target)
+  later showed why a cached speed alone cannot establish carrier.
 
 These tests passed on Linux and on the live amd64 FreeBSD system, with
 no further mailbox transactions. The inventory fixture reconstructs
@@ -997,7 +1006,7 @@ Do not treat 65535 as usable capacity. The SoC agent in Build 576
 calculates the unicast field before updating the total MAC field
 (`soc_agent_octeon.c`, lines 981–987).
 
-### VLANs and the next physical jack
+### VLANs and copper port bindings
 
 The [VID 100 test](../octeontx/tx2-lab.md#physical-vlan-tests-on-port1)
 verified a 1500-byte IP MTU, byte-checked TCP and UDP over both IP
@@ -1012,6 +1021,14 @@ and three independent ARP measurements each. The Port2 setup on
 2026-12-23 crossed from LO slot 7 to slot 0 at sequence 9. On unplug
 Port1 retained 1000/full while reporting STATE 0. Treat the settings
 as negotiation history on a disconnected port.
+
+The [next six cable moves](../octeontx/tx2-lab.md#ports-3-through-8-on-2026-12-23)
+brought the measured mask to `0xff` on the same NPU boot. Each jack
+had its own FreeBSD interface, `oxp0` through `oxp7`. The earlier
+interfaces stayed administratively down as each new one was tested.
+The [ifmedia checks](../octeontx/tx2-lab.md#isolated-ethernet-guest-tests)
+used synthetic carrier changes in a guest, including a simulated
+2.5 Gbit/s link.
 
 ## What is known without the hardware
 

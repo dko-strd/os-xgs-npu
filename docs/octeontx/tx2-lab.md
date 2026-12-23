@@ -1,10 +1,12 @@
 <!-- reviewed: 2026-12-23 -->
 # XGS 4500r1 native FreeBSD network tests
 
-On 2026-12-23 the [second copper jack](#port2-on-the-same-target)
-carried TCP and UDP over IPv4 and IPv6 on `oxp1`. Both Port1 and
-Port2 have independently measured packet tags. The two cable tests
-used one isolated peer. They do not establish inter-port isolation.
+All eight copper jacks on the XGS 4500r1 carried TCP and UDP over
+IPv4 and IPv6 in separate physical tests at 1 Gbit/s full duplex.
+By 2026-12-23 the host had measured the ingress tags for [Port1](#port1-after-a-fresh-start),
+[Port2](#port2-on-the-same-target) and [Ports 3 through 8](#ports-3-through-8-on-2026-12-23)
+on one NPU boot. One isolated peer moved between jacks. Simultaneous
+traffic and isolation between live ports remain untested.
 
 On 2026-12-22 FreeBSD and an isolated peer exchanged TCP and UDP
 application data over IPv4 and IPv6 through one copper jack. A short
@@ -24,8 +26,8 @@ Three separate requests confirmed the ingress tag `0x8446`. The NPU
 had already acknowledged the association with logical interface (LIF) 4.
 The [one-shot trial](#physical-port1-arp-trial-on-2026-12-22) ended with
 the queues stopped, bus mastering off and all DMA mappings pinned.
-This is a lab result for one copper jack. The procedure does not provide
-a working firewall installation.
+That trial covered ARP on Port1 only. The lab modules require manual
+setup and do not provide a working firewall installation.
 
 On 2026-12-21 the XGS 4500r1, board revision 06, acknowledged a FreeBSD
 host request for 16 VF0 rings and 16 additional VFs with one ring each.
@@ -182,6 +184,15 @@ Ethernet stack. They access no TX2 device or DMA queues.
   rejected cross-port tags, unicast destinations and transmit sources.
   Both six-step runs ended with all test interfaces and the module
   removed. There was no PCI device or switch in this test.
+* Both [guest cases](../../tools/tx2-ifnet-guest/tests.sh) passed again
+  with [read-only media reporting](../../contrib/octep_tx2/tx2_ifnet.c).
+  `ifconfig -m` used `SIOCGIFXMEDIA` on the parents. The VLAN child
+  forwarded `SIOCGIFMEDIA` to its parent. The simulated links showed
+  `1000baseT` and, in the dual case, `2500Base-T` at full duplex.
+  Admin down cleared carrier on the selected interface. The only
+  listed mode was `autoselect` and an attempt to set it failed.
+  These queries read the driver's published link state. They send no
+  PHY commands. A cage's speed alone leaves the module type unknown.
 
 ## Reproduce the isolated boot
 
@@ -905,14 +916,13 @@ directions with simulated bindings. Hardware reselection remains untested.
 
 ## Experimental ring reuse and carrier polling
 
-The [lan companion](../../contrib/octep_tx2/octep_tx2_lan.c) ran on
+The [LAN companion](../../contrib/octep_tx2/octep_tx2_lan.c) ran on
 the XGS 4500r1 at `f27646b9` on 2026-12-23. The VLAN results above
-used the earlier single grant. The LAN path permits one active,
-measured jack. Other measured
-interfaces remain stopped. Each active scan reads 12 NetAgent STATE
-attributes and the selected KSETTINGS. The mailbox request and
-receipt are writes. Each GET has a 50 ms budget. A full scan is
-required after each new admin generation.
+used the earlier single grant. This version permitted one active
+jack and kept all other measured interfaces stopped. Each active
+scan read 12 NetAgent STATE attributes and the selected KSETTINGS.
+The mailbox request and receipt are writes. Each GET has a 50 ms
+budget. A full scan is required after each new admin generation.
 
 The [refill path](../../contrib/octep_tx2/tx2_refill.h) uses the
 existing coherent amd64 arena. It requires stable copies, validated
@@ -980,6 +990,68 @@ park checks passed, with `pkt=0x40a8af`, PCI command `0x0002` and both
 interfaces detached. This run does not establish line rate or continuous
 service across restarts.
 
+## Ports 3 through 8 on 2026-12-23
+
+The same isolated peer moved one jack at a time from Port2 to Port8.
+Each link came up at 1000 Mbit/s full duplex. This boot retained the
+[temporary Port2 companion](#port2-on-the-same-target). Its `r2_prepare`,
+`r2_sense`, `r2_moved` and `r2_bind` steps correspond to the regular
+`.jack_prepare`, `.jack_sense`, `.jack_moved` and `.jack_bind` controls.
+Each new jack needed four low-priority RPCs to check the empty LIF,
+add it, read it back and associate the port.
+
+After a fresh `.net_check`, `.net_learn` saw three matching ARP
+requests on OQ14 for each jack. Each RX length field was 134 for a
+60-byte Ethernet frame. IQ0 stayed stopped during learning. The
+table includes Port1 and Port2 from earlier on this boot. LO call 1
+identified the platform. The measured mask records confirmed bindings,
+with bit 0 for Port1. Only one jack had carrier at a time.
+
+| Jack | Interface | Ingress tag | LIF | LO calls | Measured mask |
+|---|---|---|---:|---|---|
+| Port1 | `oxp0` | `0x8446` | 4 | 2–5 | `0x01` |
+| Port2 | `oxp1` | `0x8546` | 5 | 6–9 | `0x03` |
+| Port3 | `oxp2` | `0x8646` | 6 | 10–13 | `0x07` |
+| Port4 | `oxp3` | `0x8746` | 7 | 14–17 | `0x0f` |
+| Port5 | `oxp4` | `0x8846` | 8 | 18–21 | `0x1f` |
+| Port6 | `oxp5` | `0x8946` | 9 | 22–25 | `0x3f` |
+| Port7 | `oxp6` | `0x8a46` | 10 | 26–29 | `0x7f` |
+| Port8 | `oxp7` | `0x8b46` | 11 | 30–33 | `0xff` |
+
+On each of Ports 3 through 8, the driver required a fresh `.lan_check`
+for `.lan_join` and another for `.lan_run`. The multicast request
+returned `group=1 used=0x2 set=1/1/1 len=8 ack=0x14 rc=0` each time.
+Only the new interface went up. The others attached administratively
+down and their packet counters stayed at zero.
+
+Starting with empty neighbor caches, the peer sent concurrent
+1472-byte IPv4 DF and 1452-byte IPv6 echo payloads. Each jack
+returned 64/64 replies for each IP version. Port3 passed a second
+64/64 pair. Both endpoints compared the contents of 256 KiB TCP
+transfers and UDP datagrams in both directions over both IP versions.
+UDP payloads were 1472 bytes for IPv4 and 1452 bytes for IPv6.
+
+| Jack | RX | TX | RX buffers returned | Credit grants | Link scans |
+|---|---:|---:|---:|---:|---:|
+| Port3 | 929 | 826 | 902 | 28 | 29 |
+| Port4 | 773 | 697 | 710 | 22 | 39 |
+| Port5 | 782 | 695 | 771 | 24 | 16 |
+| Port6 | 786 | 695 | 772 | 24 | 16 |
+| Port7 | 771 | 696 | 710 | 22 | 16 |
+| Port8 | 795 | 697 | 774 | 24 | 16 |
+
+The [poll loop](../../contrib/octep_tx2/tx2_lan.h) returns credits
+once an OQ has at least 32 cleaned buffers. Smaller batches can stay
+uncredited at stop, so the returned count can be lower than RX.
+All six runs reported zero skipped frames. Each stop showed idle
+queues, drain, synchronization and completion with bus mastering off
+(PCI command `0x0002`). All six sessions parked successfully. After
+Port8, all eight interfaces were detached and the PCI command was
+still `0x0002`.
+
+These untagged tests extend the measured mapping and payload checks.
+The physical VLAN and local PF tests above cover Port1 and Port2.
+
 ## Stop conditions
 
 The claim consumes its opportunity before the store and blocks further
@@ -999,7 +1071,8 @@ cannot establish that every posted write has arrived. Keep all DMA pages
 and mappings pinned even after bus mastering is off. No release after
 device DMA has been validated.
 
-Physical tests still need measured bindings on the other ten jacks
-including all four SFP+ ports, repeatability after a fresh target boot,
-multi-port VLAN handling, routing, isolation, OPNsense firewall enforcement,
-reboot persistence and sustained traffic.
+Physical tests still need measured bindings on all four SFP+ ports,
+2.5 and 10 Gbit/s links, repeatable setup of all copper ports on a
+fresh target, simultaneous traffic, multi-port VLAN handling, routing,
+isolation, OPNsense firewall enforcement, reboot persistence and
+sustained traffic.
