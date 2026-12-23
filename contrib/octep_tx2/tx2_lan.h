@@ -87,9 +87,12 @@ tx2_lan_check(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f, uns
 	int error;
 
 	if (s->held || s->mask || s->active || c->attached || c->fault ||
-	    s->attempts >= INT_MAX || tx2_fabric_quiet(sc, f))
+	    s->attempts >= INT_MAX)
 		return (EBUSY);
+	/* A failed replacement must not leave the previous check usable. */
 	c->ready = false;
+	if (tx2_fabric_quiet(sc, f))
+		return (EBUSY);
 	if (!tx2_lan_valid(sc, f, jack, &port))
 		return (EPERM);
 	if ((error = tx2_fabric_links(sc, f, jack))) {

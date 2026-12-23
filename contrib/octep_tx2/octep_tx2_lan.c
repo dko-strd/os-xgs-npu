@@ -10,9 +10,11 @@
  * Loading and reading status do not start a session.
  */
 #include "tx2_lan.h"
+#include "tx2_empty_io.h"
 #include <sys/sbuf.h>
 
 static struct tx2_lan lan;
+static struct tx2_empty empty;
 static bool pinned;
 
 static inline bool
@@ -27,7 +29,8 @@ tx2_lan_cancelled(struct tx2_cycle *c)
 }
 
 enum tx2_lan_step {
-	LAN_CHECK, LAN_PROVE, LAN_RUN, LAN_MULTI, LAN_JOIN, LAN_LEAVE, LAN_GO, LAN_HALT, LAN_PARK
+	LAN_CHECK, LAN_PROVE, LAN_RUN, LAN_MULTI, LAN_JOIN, LAN_LEAVE, LAN_GO, LAN_HALT, LAN_PARK,
+	LAN_EMPTY_CHECK, LAN_EMPTY_ACK
 };
 
 static int
@@ -76,7 +79,15 @@ tx2_lan_action(SYSCTL_HANDLER_ARGS)
 	else {
 		tx2_mb_packet = f->old.packet;
 		tx2_active_lane = &f->lane;
-		if (arg2 == LAN_CHECK)
+		if (arg2 == LAN_EMPTY_CHECK || arg2 == LAN_EMPTY_ACK) {
+			if (s->active || s->mask || s->held || s->run.hw.c.attached ||
+			    s->run.hw.c.fault || s->run.hw.c.ready || value > TX2_EMPTY_RINGS)
+				error = EBUSY;
+			else {
+				pinned = true;
+				error = tx2_empty_action(sc, f, &empty, arg2 == LAN_EMPTY_ACK, value);
+			}
+		} else if (arg2 == LAN_CHECK)
 			error = tx2_lan_check(sc, s, f, value);
 		else if (arg2 == LAN_PROVE || arg2 == LAN_RUN || arg2 == LAN_MULTI) {
 			pinned = true;
@@ -127,6 +138,10 @@ tx2_lan_status(SYSCTL_HANDLER_ARGS)
 		    "windows=%u error=%d run_error=%d stop=%d backend=%d fault=%d",
 		    r->target.jack, (uintmax_t)r->target.session, s->held, c->attached, s->mask,
 		    c->ready, s->proven, s->windows, s->last_error, c->error, c->stop, c->backend, c->fault);
+		if (empty.epoch.windows)
+			sbuf_printf(sb, "\nempty_window=%u mask=%#x prepared=%d attempted=%#x cleared=%#x failed=%d",
+			    empty.epoch.windows, empty.mask, empty.ready, empty.attempted, empty.cleared,
+			    empty.failed);
 		if (caps) {
 			const struct tx2_filter *g = &s->group[r->target.jack - 1];
 
@@ -190,6 +205,8 @@ tx2_lan_register(struct tx2_softc *sc)
 		[LAN_LEAVE] = { "lan_leave", "Release the same group on the checked jack" },
 		[LAN_GO] = { "lan_go", "Submit session number after static configuration and admin up" },
 		[LAN_HALT] = { "lan_halt", "Submit session number to stop and drain" },
+		[LAN_EMPTY_CHECK] = { "lan_empty_check", "Check target DBELL_EMPTY mask on the parked PF" },
+		[LAN_EMPTY_ACK] = { "lan_empty_ack", "Acknowledge checked DBELL_EMPTY mask once while parked" },
 		[LAN_PARK] = { "lan_park", "Attest NCB idle and drops again, detach and park session" }
 	};
 	struct sysctl_oid_list *top = SYSCTL_CHILDREN(device_get_sysctl_tree(sc->dev));
