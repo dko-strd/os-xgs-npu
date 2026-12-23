@@ -1,4 +1,4 @@
-<!-- reviewed: 2026-12-22 -->
+<!-- reviewed: 2026-12-23 -->
 # XGS 4500r1 Port1 lab runs through TCP and UDP
 
 On 2026-12-22 FreeBSD and an isolated peer exchanged TCP and UDP
@@ -197,6 +197,31 @@ in live mode. Use the selector it reports for this boot with `pciconf -lbc`
 to check the unbound PF. Keep identifying output private. Under
 `dev.amdiommu.0` both `dma` and `ir` read 1. The checks below also
 inspect the PF's DMA domain.
+
+### Automatic RAM boot on 2026-12-23
+
+The lab's removable 26.7 serial image set the same four tunables and
+`boot_single="YES"`, `boot_verbose="YES"` in the loader configuration
+on the image. No loader interaction was needed before the single-user
+shell prompt. On the XGS 4500r1 revision 06, `uname -vm` reported
+`FreeBSD 15.1-RELEASE-p1 stable/26.7-n283674-12334a596709 SMP amd64`.
+The kernel digest matched the lab build. UART polling was active at
+1000 Hz and DMA translation and interrupt remapping both reported 1.
+
+Check `mdconfig -lv`, `mount` and `swapinfo` together before removing
+boot media. Here `md0` was a **preload** of the 556 MiB root image,
+the only mounts were read-only `/dev/md0.uzip` and devfs, and swap
+was empty. A file-backed memory disk or a mounted partition would
+require separate handling. The temporary module bundle went into
+tmpfs. The boot media is needed again for the next start.
+
+The isolated Intel management link negotiated 1000 Mbit/s full duplex.
+Two bulk transfers stalled, including one after disabling segmentation
+and checksum offloads. A fresh transfer to a separate directory passed
+all SHA-256 checks with a 1200 kbit/s peer traffic limit and a 96 KiB/s
+compressed stream. A subsequent small transfer required another link
+restart. The cause is unknown. The rate limit was removed before any
+front-panel traffic. These observations concern `igb0` only.
 
 ## Checks before the first ring claim
 
@@ -710,6 +735,33 @@ packet tag, LIF binding or traffic result**. Its candidate tag is
 * On a different boot, rediscover the device, firmware state and
   ownership from the beginning. No retained counter or successful
   measurement licenses a replay of a write across boots.
+
+## Fresh target on 2026-12-23
+
+The lab modules came from `87e79239`. The unbound PF was again
+`177d:b200` with VSEC status 0. The independent NPU console showed
+Linux `4.14.207-10.22.03` on aarch64, PEM 2, 0/49 internal VFs,
+NetAgent running and no `usfp`. Both Build 576 digests matched.
+The host saw the same scratch, v0.2 facility table and empty NWA
+mailbox. The offer was `0xc10006`. The `0x404005` request received
+`0x404006` on poll 7. A sample about 37 seconds after the request
+showed cookie `0xcafebabe` and body `0x34`. The target now reported
+17/49 internal VFs, 16 VF0 rings, one ring per other VF, NetAgent
+and `usfp`. The internal console's ring attributes required an explicit
+newline after each read to distinguish the value from the shell prompt.
+
+The 2020-byte version 0 inventory again had 18 records. All 48 GETs
+completed, with 12 distinct unicast addresses and every link down.
+Ring inspection reproduced only `blocked=0x20`. All 16 pairs passed
+before assignment and read back after 17 stores. The target DPI
+configuration again ended in `0x10000`. RPC setup took seven polls.
+Commands 36 and 37 returned the same 232-byte platform and 14-byte
+empty LIF 4 in two polls and one poll respectively.
+
+This boot exercised the corrected [SET receipt check](../../contrib/octep_tx2/tx2_get.h)
+directly. The Port1 MTU, MAC and STATE 1 each completed with one
+receipt and one release. MAC readback matched. The first 24 STATE
+and KSETTINGS GETs completed with all front jacks down.
 
 ## Experimental ring reuse and carrier polling
 
