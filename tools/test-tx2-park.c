@@ -172,6 +172,68 @@ test_wrap(uint8_t *buf)
 }
 
 static void
+test_shared_ring(uint8_t *buf)
+{
+	struct tx2_recycle s = stopped(LAP - 16, LAP - 1, LAP + 1, LAP + 16);
+	struct tx2_park_report m;
+	struct tx2_frame_rx rx;
+	struct tx2_sources map = {
+		.binding = { .count = 2, .ports = { fiber, copper } },
+		.peer = { [0] = { 2, 0, 0, 0, 0, 2 }, [9] = { 2, 0, 0, 0, 0, 3 } }
+	};
+	uint8_t *p = buf + BYTES - 2048;
+
+	/* Ingress order, queue, binding order and jack numbers are independent. */
+	frame(p, &copper, 0x0806, 60);
+	frame(buf, &fiber, 0x86dd, 100);
+	assert(tx2_sources_peer(&map, &copper) == map.peer[0]);
+	assert(tx2_sources_peer(&map, &fiber) == map.peer[9]);
+	assert(!tx2_sources_peer(&map, &(struct tx2_frame_port){ .jack = 1, .tag = 2 }));
+	assert(!tx2_sources_peer(&map, &(struct tx2_frame_port){ .jack = 10, .tag = 0x8446 }));
+	assert(!tx2_sources_peer(&map, NULL));
+	assert(!tx2_sources_peer(NULL, &copper));
+	assert(tx2_sources_rx(&map, p, 1602, &rx) && rx.jack == 1);
+	assert(!tx2_sources_rx(&map, buf, 1602, &rx) && !rx.frame && !rx.jack && !rx.length);
+	assert(tx2_park_sources(&s, Q, buf, BYTES, &map, &m) == EPROTO);
+	assert(m.packets == 1 && m.last_slot == 0 && m.last_tag_ok && !m.last_peer_ok);
+	memcpy(buf + TX2_FRAME_RX_PREFIX + 6, map.peer[9], 6);
+	assert(tx2_sources_rx(&map, buf, 1602, &rx) && rx.jack == 10 && rx.length == 100);
+	assert(!tx2_park_sources(&s, Q, buf, BYTES, &map, &m));
+	assert(m.packets == 2 && m.empty == 4094 && m.arp == 1 && m.ip6 == 1);
+	assert(tx2_park_sources(&s, Q, buf, BYTES, &map, (void *)&map) == EINVAL);
+	assert(tx2_park_sources(&s, Q, buf, BYTES, NULL, &m) == EINVAL);
+	assert(!tx2_sources_rx(&map, p, 1602, NULL));
+	assert(!tx2_sources_rx(NULL, buf, 1602, &rx));
+	assert(!tx2_sources_rx(&map, p, 2048, &rx));
+	/* A single test peer can be moved. The tag must still select the jack. */
+	memcpy(map.peer[9], peer, 6);
+	memcpy(buf + TX2_FRAME_RX_PREFIX + 6, peer, 6);
+	assert(tx2_sources_rx(&map, buf, 1602, &rx) && rx.jack == 10);
+	assert(tx2_sources_rx(&map, p, 1602, &rx) && rx.jack == 1);
+	assert(!tx2_park_sources(&s, Q, buf, BYTES, &map, &m));
+	map.binding.ports[0].tag = 3;
+	assert(!tx2_sources_valid(&map));
+	map.binding.ports[0] = copper;
+	assert(!tx2_sources_valid(&map));
+	map.binding.ports[0] = fiber;
+	map.peer[9][0] = 3;
+	assert(!tx2_sources_valid(&map));
+	memset(map.peer[9], 0, 6);
+	assert(!tx2_sources_valid(&map));
+	map.binding.count = 1;
+	assert(!tx2_sources_valid(&map));
+	map.binding.ports[0] = copper;
+	assert(tx2_sources_valid(&map));
+	assert(!tx2_sources_rx(&map, buf, 1602, &rx));
+	map.peer[9][5] = 2;
+	assert(!tx2_sources_valid(&map));
+	map.binding.count = 13;
+	assert(!tx2_sources_valid(&map));
+	memset(p, 0, 2048);
+	memset(buf, 0, 2048);
+}
+
+static void
 test_frame(uint8_t *buf)
 {
 	struct tx2_recycle s = stopped(0, 0, 1, 16);
@@ -265,6 +327,7 @@ main(void)
 	assert(raw != NULL);
 	test_counts();
 	test_wrap(raw + 1);
+	test_shared_ring(raw + 1);
 	test_frame(raw + 1);
 	test_backlog(raw + 1);
 	test_empty(raw + 1);
