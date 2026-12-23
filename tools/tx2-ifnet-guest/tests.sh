@@ -41,6 +41,23 @@ step() {
     sysctl "debug.tx2_guest_pair=$1" >/dev/null
 }
 
+check_media() {
+    # ifconfig queries extended media on the parents. vlan(4) forwards
+    # the legacy query to the parent. Only autoselect should be listed.
+    echo "tx2_guest_pair: $1 expects $2"
+    ifconfig -m "$1" | awk -v active="$2" '
+        $1 == "media:" {
+            sub(/^[[:space:]]+/, "")
+            medium = ($0 == "media: Ethernet autoselect (" active ")")
+        }
+        $1 == "status:" {
+            sub(/^[[:space:]]+/, "")
+            carrier = ($0 == (active == "none" ? "status: no carrier" : "status: active"))
+        }
+        $1 == "media" { count++; auto = ($2 == "autoselect") }
+        END { exit !(medium && carrier && count == 1 && auto) }'
+}
+
 check_absent
 make WITH_CTF=1 SYSDIR="$SYSDIR" TX2_GUEST_DUAL="$dual" clean
 make WITH_CTF=1 SYSDIR="$SYSDIR" TX2_GUEST_DUAL="$dual"
@@ -57,17 +74,34 @@ kldload ./tx2_guest_pair.ko
 # carrier, running flag and data path inside the guest after every change.
 ifconfig oxp0 up
 ifconfig oxp1 up
+check_media oxp0 none
+check_media oxp1 none
 step 1
+if ifconfig oxp0 media autoselect 2>/dev/null; then
+    echo "tx2_guest_pair: unexpected media write" >&2
+    exit 1
+fi
+check_media oxp0 '1000baseT <full-duplex>'
+if [ "$dual" = 1 ]; then
+    check_media oxp1 '2500Base-T <full-duplex>'
+else
+    check_media oxp1 none
+fi
 ifconfig oxp0 down
 if [ "$dual" = 0 ]; then
     ifconfig oxp1 down
 fi
 step 2
+check_media oxp0 none
+if [ "$dual" = 1 ]; then
+    check_media oxp1 '2500Base-T <full-duplex>'
+fi
 ifconfig oxp0 up
 if [ "$dual" = 0 ]; then
     ifconfig oxp1 up
 fi
 step 3
+check_media oxp0 '1000baseT <full-duplex>'
 ifconfig oxp0.100 create
 ifconfig oxp0.100 inet 192.0.2.1/30 up
 if [ "$dual" = 1 ]; then
@@ -75,7 +109,10 @@ if [ "$dual" = 1 ]; then
     ifconfig oxp1.100 inet 192.0.2.5/30 up
 fi
 sleep 1
+check_media oxp0.100 '1000baseT <full-duplex>'
 step 4
+check_media oxp0 none
+check_media oxp1 none
 if [ "$dual" = 1 ]; then
     ifconfig oxp1.100 inet 192.0.2.5 delete
     ifconfig oxp1.100 destroy
