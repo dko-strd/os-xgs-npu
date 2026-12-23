@@ -57,6 +57,23 @@ tx2_sources_peer(const struct tx2_sources *s, const struct tx2_frame_port *port)
 	return (NULL);
 }
 
+/* Only the verified peer, broadcast and a matching IPv6 multicast group
+ * may consume a TX ticket. The staging path rechecks the full image.
+ */
+static inline int
+tx2_sources_destination(const uint8_t peer[6], const uint8_t *frame, size_t n)
+{
+	static const uint8_t zero[6] = { 0 };
+	static const uint8_t broadcast[6] = { 255, 255, 255, 255, 255, 255 };
+
+	if (!peer || (peer[0] & 1) || !__builtin_memcmp(peer, zero, 6) ||
+	    !tx2_frame_data(frame, n))
+		return (0);
+	if (!(frame[0] & 1))
+		return (!__builtin_memcmp(frame, peer, 6));
+	return (!__builtin_memcmp(frame, broadcast, 6) || tx2_frame_ipv6_multicast(frame));
+}
+
 /* Never expose a parsed frame if its source belongs to a different
  * peer. Link state, destination and VLAN eligibility are separate.
  */
