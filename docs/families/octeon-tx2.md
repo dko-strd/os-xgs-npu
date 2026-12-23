@@ -1041,6 +1041,12 @@ After parking, rings 1 and 4 showed `DBELL_EMPTY`. A
 [guarded acknowledgement](../octeontx/tx2-lab.md#parked-ring-error-acknowledgement)
 cleared only bit 34 on those rings. All 16 retained `PORT_DIS`.
 
+The [next Port1 session](../octeontx/tx2-lab.md#session-3-routing-on-port1)
+routed IPv4 and IPv6 between VLANs 101 and 102 on the same copper
+link. FreeBSD PF counted and blocked six IPv4 echoes while IPv6 kept
+working. Both families passed again after removing the rule. The test
+used a temporary stateless policy and one physical peer.
+
 ## What is known without the hardware
 
 The target-side kernel modules are **the same build** as OCTEON TX's. Checked on the BSP: all 105

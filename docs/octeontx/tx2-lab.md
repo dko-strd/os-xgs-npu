@@ -1187,6 +1187,70 @@ the experiment. The ordinary ring checks still reject `DBELL_EMPTY`.
 The [synthetic tests](../../tools/test-tx2-empty.c) cover all 65,535
 nonzero ring masks, stale windows, partial failures and expiry.
 
+### Session 3 routing on Port1
+
+On 2026-12-23 the same `mp` module ran `.mp_check=1`, `.mp_multi=1`
+and `.mp_go=3`. All eight measured ports were up. Only `oxp0` had
+carrier, at 1000/full. The Linux peer had two independent network
+namespaces, one per VLAN on its isolated Ethernet interface. Each
+namespace had loopback and one 802.1Q interface, no forwarding, no
+default route and only a host route to the other peer through FreeBSD.
+Both VLANs inherited the one measured peer address. Pause peer egress
+before parking and resume it only after phase 4.
+
+| VLAN | FreeBSD parent | IPv4 prefix | IPv6 prefix |
+|---|---|---|---|
+| 101 | `oxp0` | `198.51.100.0/30` | `2001:db8:101::/64` |
+| 102 | `oxp0` | `203.0.113.0/30` | `2001:db8:102::/64` |
+
+Use the first host in each subnet on FreeBSD and the second in the
+corresponding namespace. Flush peer neighbors before the gateway
+tests. Use IPv4 DF with 1472 bytes or IPv6 with 1452 bytes per echo.
+The transient live system had an unplugged management interface,
+no default route, both forwarding switches off and PF disabled with
+an empty ruleset. These conditions matter. Never replace a live
+firewall policy to reproduce this test.
+
+1. The gateways answered 6/6 in each of four cases with TTL or hop
+   limit 64. No echo crossed between the VLANs. A ping deadline
+   overrode the initial count on loss, so the four sends totaled
+   185, 185, 185 and 186. The repeat below omitted the deadline.
+2. Load the four rules below, enable PF, then enable both
+   `net.inet.ip.forwarding` and `net.inet6.ip6.forwarding`.
+   All four combinations of direction and address family returned
+   48/48 with TTL or hop limit 63. TCP peers checked the payload
+   and its reversed reply byte for byte, including 1 MiB from VID
+   102 and 256 KiB from VID 101 in each family. UDP verified
+   1472 bytes over IPv4 and 1452 bytes over IPv6 in both directions.
+3. Append `block in quick on oxp0.101 inet proto icmp` and reload.
+   From VID 101 IPv4 returned 0/6 and IPv6 returned 6/6. The block
+   rule counted six packets and 9000 bytes. Remove that rule and
+   reload. All four combinations returned 12/12. An extra byte above
+   MTU with fragmentation disabled yielded no reply in either family
+   from VID 101. This does not establish that the frames left the peer.
+4. Disable both forwarding switches before restoring the original
+   disabled, empty PF configuration. None of five echoes in each
+   direction and family crossed. Pause the peer, remove the child
+   addresses and VLANs, halt, confirm global idle/drop state, bring
+   the eight interfaces down and park.
+
+```pf
+block all
+pass on lo0 all no state
+pass on oxp0.101 all no state
+pass on oxp0.102 all no state
+```
+
+The final sample showed 192 scans, 3840 GETs, maximum 5214 µs,
+11948 RX and 11196 TX on `oxp0`. The seven other interfaces each
+recorded zero RX and TX. The driver counted 364 grants, 11667
+returned slots, 11196 completions, no skipped, dropped, late or
+rejected frames and `pkt=0x40e943`. All 16 rings stopped and both
+directions were idle. Drain and sync completed with PCI command
+`0x0002`. This verifies FreeBSD routing and stateless PF filtering
+on one trunk. Separate physical links and OPNsense-generated rules
+still need independent tests.
+
 ## Stop conditions
 
 The claim consumes its opportunity before the store and blocks further
@@ -1209,5 +1273,5 @@ device DMA has been validated.
 Physical tests still need measured bindings on all four SFP+ ports,
 2.5 and 10 Gbit/s links, repeatable setup of all copper ports on a
 fresh target, simultaneous traffic and VLANs on two cabled jacks,
-routing, isolation, OPNsense firewall enforcement, reboot persistence
+cross-port routing, isolation, OPNsense firewall enforcement, reboot persistence
 and sustained traffic.
