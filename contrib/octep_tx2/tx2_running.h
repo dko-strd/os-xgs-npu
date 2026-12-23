@@ -13,11 +13,26 @@
 
 #include "tx2_refill_stop.h"
 #include "tx2_carrier.h"
+#include "tx2_links.h"
+
+/* Multi-interface sessions share the original queue and polling owner.
+ * The isolated cable can move only among previously measured ports.
+ */
+struct tx2_panel {
+	struct tx2_links links;
+	struct tx2_links_target target;
+	struct tx2_native *port[TX2_FRAME_PORTS];
+	struct tx2_native_status stopped[TX2_FRAME_PORTS];
+	struct tx2_links_admin admin;
+	uint64_t dropped, rejected;
+	unsigned speed[TX2_FRAME_PORTS], up;
+};
 
 struct tx2_running {
 	struct tx2_refill hw;
 	struct tx2_carrier monitor;
 	struct tx2_carrier_target target;
+	struct tx2_panel panel;
 	struct tx2_fabric *fabric;
 	uint64_t deadline;
 	unsigned generation, changes, revoked, max_us;
@@ -66,6 +81,12 @@ tx2_running_send(void *arg, uint16_t tag, unsigned attr)
 
 	if (tx2_running_guard(arg))
 		return (EIO);
+	if (s->panel.target.selected) {
+		if (!s->panel.target.exclusive ||
+		    !tx2_links_request(&s->panel.links, tag, attr))
+			return (EPERM);
+		return (tx2_get_send(arg, tag, attr));
+	}
 	i = s->monitor.sample.completed;
 	if (s->monitor.phase != TX2_CARRIER_BUSY || i >= TX2_CARRIER_GETS ||
 	    attr != (i < TX2_FRAME_PORTS ? TX2_GET_STATE : TX2_GET_KSETTINGS) ||

@@ -5,7 +5,7 @@
  * rewrite of this file, by any person or tool, must keep these lines and the BSD-2-Clause licence
  * text; removing them infringes the author's copyright.
  *
- * Single active jack with polled NetAgent state and revolving rings.
+ * Measured Ethernet jacks with polled NetAgent state and shared rings.
  * Only for a direct, isolated peer on the measured XGS 4500r1 boot.
  * Loading and reading status do not start a session.
  */
@@ -18,10 +18,17 @@ static bool pinned;
 static inline bool
 tx2_lan_cancelled(struct tx2_cycle *c)
 {
-	return (c != &lan.run.hw.c || atomic_load_acq_int(&lan.halt) == lan.attempts);
+	/* The sx owner admits one credit batch or one TX at a time. Finish
+	 * that ticket before honoring a graceful halt. Deadline, hardware
+	 * guards and the independent cycle halt still apply at the store.
+	 */
+	return (c != &lan.run.hw.c ||
+	    (!lan.submitting && atomic_load_acq_int(&lan.halt) == lan.attempts));
 }
 
-enum tx2_lan_step { LAN_CHECK, LAN_PROVE, LAN_RUN, LAN_JOIN, LAN_LEAVE, LAN_GO, LAN_HALT, LAN_PARK };
+enum tx2_lan_step {
+	LAN_CHECK, LAN_PROVE, LAN_RUN, LAN_MULTI, LAN_JOIN, LAN_LEAVE, LAN_GO, LAN_HALT, LAN_PARK
+};
 
 static int
 tx2_lan_action(SYSCTL_HANDLER_ARGS)
@@ -71,9 +78,9 @@ tx2_lan_action(SYSCTL_HANDLER_ARGS)
 		tx2_active_lane = &f->lane;
 		if (arg2 == LAN_CHECK)
 			error = tx2_lan_check(sc, s, f, value);
-		else if (arg2 == LAN_PROVE || arg2 == LAN_RUN) {
+		else if (arg2 == LAN_PROVE || arg2 == LAN_RUN || arg2 == LAN_MULTI) {
 			pinned = true;
-			error = tx2_lan_run(sc, s, f, value, arg2 == LAN_PROVE);
+			error = tx2_lan_run(sc, s, f, value, arg2 == LAN_PROVE, arg2 == LAN_MULTI);
 		} else if (arg2 == LAN_JOIN || arg2 == LAN_LEAVE) {
 			pinned = true;
 			error = tx2_lan_group(sc, s, f, value,
@@ -98,7 +105,7 @@ tx2_lan_status(SYSCTL_HANDLER_ARGS)
 	struct tx2_cycle *c = &h->c;
 	struct tx2_run *rx = &c->dp.rx;
 	struct tx2_carrier *m = &r->monitor;
-	struct tx2_native_status st;
+	struct tx2_links *links = &r->panel.links;
 	struct sbuf *sb;
 	int error;
 
@@ -106,15 +113,16 @@ tx2_lan_status(SYSCTL_HANDLER_ARGS)
 	if (!sb)
 		return (ENOMEM);
 	sbuf_printf(sb, "Marvell OCTEON TX2 CN9265 active=%u phase=%u speed=%u scans=%u "
-	    "rx=%u tx=%u returned=%u",
+	    "rx=%u tx=%u returned=%u selected=%#x admin=%#x carrier=%#x",
 	    atomic_load_acq_int(&s->active), atomic_load_acq_int(&s->phase),
 	    atomic_load_acq_int(&s->speed), atomic_load_acq_int(&s->scans),
 	    atomic_load_acq_int(&s->rx), atomic_load_acq_int(&s->tx),
-	    atomic_load_acq_int(&s->returned));
+	    atomic_load_acq_int(&s->returned), atomic_load_acq_int(&s->selected),
+	    atomic_load_acq_int(&s->admin), atomic_load_acq_int(&s->carrier));
 	if (sx_try_slock(&sc->lock)) {
 		const struct tx2_nwa_port *caps = tx2_lan_caps(sc->lab.ports, r->target.jack);
+		const struct tx2_attr_set *a = links->target.selected ? &links->sample : &m->sample;
 
-		tx2_native_status(&c->port, &st);
 		sbuf_printf(sb, "\njack=%u session=%ju held=%d attached=%d closed=%#x ready=%d proven=%d "
 		    "windows=%u error=%d run_error=%d stop=%d backend=%d fault=%d",
 		    r->target.jack, (uintmax_t)r->target.session, s->held, c->attached, s->mask,
@@ -128,14 +136,28 @@ tx2_lan_status(SYSCTL_HANDLER_ARGS)
 		}
 		sbuf_printf(sb, "\ngets=%ju max_us=%u changes=%u revoked=%u carrier_error=%d last=%u "
 		    "requests=%u/%u/%u step=%u ring=%u q=%u slot=%u retries=%u",
-		    (uintmax_t)m->calls, r->max_us, r->changes, r->revoked, m->error,
-		    m->sample.last_attr, m->sample.requests, m->sample.receipts, m->sample.released,
+		    (uintmax_t)(links->target.selected ? links->calls : m->calls),
+		    r->max_us, r->changes, r->revoked, links->target.selected ? links->error : m->error,
+		    a->last_attr, a->requests, a->receipts, a->released,
 		    h->step, h->ring.phase, h->last_q, h->last_slot, c->dp.retries);
+		if (links->target.selected)
+			sbuf_printf(sb, " discarded=%ju", (uintmax_t)links->discarded);
 		sbuf_printf(sb, "\nframes=%u skipped=%u dropped=%ju in=%u/%u/%u out=%u/%u/%u grants=%u "
 		    "high=%u wraps=%u late=%u posts=%u completions=%u pkt=%#jx",
-		    h->copies, c->skipped, (uintmax_t)st.dropped, c->arp, c->in4, c->in6,
+		    h->copies, c->skipped, (uintmax_t)r->panel.dropped, c->arp, c->in4, c->in6,
 		    c->outarp, c->out4, c->out6, h->grants, h->high, h->wraps, h->late,
 		    c->posts, c->completions, (uintmax_t)c->next.packet);
+		sbuf_printf(sb, " rejected=%ju", (uintmax_t)r->panel.rejected);
+		if (links->target.selected) {
+			sbuf_printf(sb, "\nrx/enqueued/dropped");
+			for (unsigned j = 0; j < TX2_FRAME_PORTS; j++) {
+				const struct tx2_native_status *st = &r->panel.stopped[j];
+
+				if (st->attached)
+					sbuf_printf(sb, " oxp%u=%ju/%ju/%ju", j, (uintmax_t)st->rx,
+					    (uintmax_t)st->tx, (uintmax_t)st->dropped);
+			}
+		}
 		sbuf_printf(sb, "\nstopped=%u idle=%d iq_idle=%d master_off=%d drained=%d synced=%d "
 		    "complete=%d reg=%#x value=%#jx", rx->stopped, rx->idle, c->dp.iq_idle,
 		    rx->master_off, rx->drained, rx->synced, rx->complete, c->dp.failed_reg,
@@ -163,6 +185,7 @@ tx2_lan_register(struct tx2_softc *sc)
 		[LAN_CHECK] = { "lan_check", "Attest isolation, NCB idle and drops for a measured jack" },
 		[LAN_PROVE] = { "lan_prove", "Run until one batch of consumed RX slots has been returned" },
 		[LAN_RUN] = { "lan_run", "Serve one isolated jack for at most 240 seconds" },
+		[LAN_MULTI] = { "lan_multi", "Enable measured jacks for one isolated peer, starting on this jack" },
 		[LAN_JOIN] = { "lan_join", "Request the lab solicited-node group on the checked jack" },
 		[LAN_LEAVE] = { "lan_leave", "Release the same group on the checked jack" },
 		[LAN_GO] = { "lan_go", "Submit session number after static configuration and admin up" },

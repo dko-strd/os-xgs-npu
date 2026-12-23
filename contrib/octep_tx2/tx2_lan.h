@@ -12,7 +12,7 @@
 #ifndef XGS_TX2_LAN_H
 #define XGS_TX2_LAN_H
 
-#include "tx2_running.h"
+#include "tx2_panel.h"
 #include "tx2_lan_ports.h"
 #include "tx2_filter.h"
 #include <sys/limits.h>
@@ -22,14 +22,15 @@
 
 struct tx2_lan {
 	struct tx2_running run;
-	struct tx2_native quiet[TX2_FRAME_PORTS];
+	struct tx2_native other[TX2_FRAME_PORTS];
 	struct tx2_cycle reset;
 	struct tx2_filter group[TX2_FRAME_PORTS];
 	unsigned attempts, windows, mask;
-	bool short_run, proven, held;
+	bool short_run, proven, held, multi, submitting;
 	int last_error;
 	/* Public counters are not part of the resettable window state. */
 	volatile unsigned active, go, halt, phase, speed, scans, rx, tx, returned;
+	volatile unsigned selected, admin, carrier;
 };
 
 static void
@@ -42,6 +43,9 @@ tx2_lan_progress(struct tx2_lan *s, unsigned phase)
 	atomic_store_rel_int(&s->rx, r->hw.c.rx);
 	atomic_store_rel_int(&s->tx, r->hw.c.tx);
 	atomic_store_rel_int(&s->returned, r->hw.credited);
+	atomic_store_rel_int(&s->selected, r->panel.target.selected);
+	atomic_store_rel_int(&s->admin, phase == 4 ? r->panel.admin.up : 0);
+	atomic_store_rel_int(&s->carrier, phase == 4 ? r->panel.up : 0);
 	atomic_store_rel_int(&s->phase, phase);
 }
 
@@ -177,8 +181,9 @@ tx2_lan_group(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f,
 	return (error);
 }
 
-/* Other measured jacks are visible and permanently stopped in this
- * experiment. Only the selected ifnet can enqueue or receive data.
+/* The first recycling proof and the original single-port test leave
+ * all other jacks closed. The separate multi-interface session enables
+ * every measured jack with its own address, admin state and FIFO.
  */
 static int
 tx2_lan_attach(struct tx2_lan *s)
@@ -193,14 +198,22 @@ tx2_lan_attach(struct tx2_lan *s)
 	for (unsigned i = 0; i < f->measured.count; i++) {
 		const struct tx2_frame_port *port = &f->measured.ports[i];
 		unsigned j = port->jack - 1;
-		struct tx2_native *b = &s->quiet[j];
+		struct tx2_native *b = &s->other[j];
 
 		if (port->jack == r->target.jack)
 			continue;
 		error = tx2_native_attach(b, port, f->lane.bank.ports[j].mac);
 		if (b->state)
 			s->mask |= 1U << j;
-		if (error || (error = tx2_native_stop(b)))
+		if (error)
+			return (error);
+		if (s->multi) {
+			r->panel.port[j] = b;
+			if ((error = tx2_native_enable(b, c->until + SBT_1S)))
+				return (error);
+			continue;
+		}
+		if ((error = tx2_native_stop(b)))
 			return (error);
 		tx2_native_status(b, &st);
 		if (!st.attached || !st.stopped || st.enabled || st.admin || st.link ||
@@ -211,6 +224,8 @@ tx2_lan_attach(struct tx2_lan *s)
 	c->attached = c->port.state != NULL;
 	if (error || (error = tx2_native_enable(&c->port, c->until + SBT_1S)))
 		return (error);
+	if (s->multi)
+		r->panel.port[r->target.jack - 1] = &c->port;
 	wait = sbinuptime() + 60 * SBT_1S;
 	tx2_lan_progress(s, 1);
 	do {
@@ -240,10 +255,18 @@ tx2_lan_input(struct tx2_softc *sc, struct tx2_running *r, unsigned q)
 			break;
 		if (error || (error = tx2_refill_copy(sc, h, &t)))
 			return (error);
-		if (h->last_jack != r->target.jack)
+		if (r->panel.target.selected) {
+			if (!tx2_panel_fresh(sc, &r->panel, h->last_jack)) {
+				c->skipped++;
+				continue;
+			}
+			error = tx2_native_rx(r->panel.port[h->last_jack - 1],
+			    c->dp.slot, sizeof(c->dp.slot));
+		} else if (h->last_jack != r->target.jack)
 			return (EPROTO);
-		error = tx2_running_fresh(sc, r) ?
-		    tx2_native_rx(&c->port, c->dp.slot, sizeof(c->dp.slot)) : ENETDOWN;
+		else
+			error = tx2_running_fresh(sc, r) ?
+			    tx2_native_rx(&c->port, c->dp.slot, sizeof(c->dp.slot)) : ENETDOWN;
 		if (error == EACCES || error == ENETDOWN || error == ENOBUFS) {
 			c->skipped++;
 			continue;
@@ -282,7 +305,7 @@ tx2_lan_poll(struct tx2_softc *sc, struct tx2_lan *s)
 		tx2_lan_progress(s, 4);
 		if ((error = tx2_refill_sample(sc, h)))
 			return (error);
-		error = tx2_running_tick(sc, r);
+		error = s->multi ? tx2_panel_tick(sc, r) : tx2_running_tick(sc, r);
 		if (error) {
 			/* The only anticipated foreign carrier is a separately
 			 * prepared, still unbound jack. Never switch to it.
@@ -290,7 +313,7 @@ tx2_lan_poll(struct tx2_softc *sc, struct tx2_lan *s)
 			unsigned n = r->fabric->pending;
 			const struct tx2_attr_set *a = &r->monitor.sample;
 
-			if (error == EPERM && n && n <= TX2_FRAME_PORTS &&
+			if (!s->multi && error == EPERM && n && n <= TX2_FRAME_PORTS &&
 			    a->completed == n && a->ports[n - 1].state == 1 &&
 			    a->requests == n && a->receipts == n && a->released == n &&
 			    a->last_attr == TX2_GET_STATE && a->last_tag == tx2_ports_hypothesis[n - 1])
@@ -305,25 +328,62 @@ tx2_lan_poll(struct tx2_softc *sc, struct tx2_lan *s)
 				continue;
 			if ((error = tx2_lan_input(sc, r, q)))
 				return (error);
-			if (o->clean - o->returned >= TX2_LAN_BATCH && !tx2_lan_end(s)) {
+			if (o->clean - o->returned >= TX2_LAN_BATCH) {
+				if (tx2_lan_end(s))
+					break;
+				s->submitting = true;
 				error = tx2_refill_grant(sc, h, q);
+				s->submitting = false;
 				if (error)
 					return (error);
 				if (s->short_run)
 					break;
 			}
 		}
-		for (unsigned i = 0; i < 16 && !tx2_lan_end(s) && tx2_running_fresh(sc, r); i++) {
-			error = tx2_native_take(&c->port, &c->frame);
+		for (unsigned i = 0; i < 16 && !tx2_lan_end(s); i++) {
+			struct tx2_native *b = &c->port;
+			const struct tx2_frame_port *port = &h->port;
+			const uint8_t *mac = r->target.proof->mac;
+			const uint8_t *peer;
+
+			if (s->multi) {
+				unsigned jack = ffs(r->panel.up);
+
+				if (!tx2_panel_fresh(sc, &r->panel, jack))
+					break;
+				b = r->panel.port[jack - 1];
+				mac = r->fabric->lane.bank.ports[jack - 1].mac;
+				port = NULL;
+				for (size_t j = 0; j < h->sources.binding.count; j++)
+					if (h->sources.binding.ports[j].jack == jack)
+						port = &h->sources.binding.ports[j];
+				if (!port)
+					return (EPROTO);
+			} else if (!tx2_running_fresh(sc, r))
+				break;
+			error = tx2_native_take(b, &c->frame);
 			if (error == EAGAIN || error == ENETDOWN)
 				break;
 			if (error == EACCES)
 				continue;
 			if (error)
 				return (error);
-			if (!tx2_running_fresh(sc, r))
+			if (s->multi ? !tx2_panel_fresh(sc, &r->panel, port->jack) :
+			    !tx2_running_fresh(sc, r))
 				break;
-			error = tx2_refill_send(sc, h, &h->port, r->target.proof->mac);
+			peer = tx2_sources_peer(&h->sources, port);
+			if (!peer || c->frame.port.jack != port->jack || c->frame.port.tag != port->tag ||
+			    !tx2_frame_data(frame, c->frame.length) || memcmp(frame + 6, mac, 6))
+				return (EPROTO);
+			if (!tx2_sources_destination(peer, frame, c->frame.length)) {
+				r->panel.rejected++;
+				continue;
+			}
+			if (tx2_lan_end(s))
+				break;
+			s->submitting = true;
+			error = tx2_refill_send(sc, h, port, mac);
+			s->submitting = false;
 			if (error)
 				return (error);
 			switch (be16dec(frame + 12 + tx2_frame_tag_bytes(frame))) {
@@ -335,7 +395,8 @@ tx2_lan_poll(struct tx2_softc *sc, struct tx2_lan *s)
 		}
 		if (s->short_run && (h->grants || c->posts >= TX2_CYCLE_TX_LIMIT - 16))
 			break;
-		if (before == h->copies + c->posts && r->monitor.phase != TX2_CARRIER_SCAN)
+		if (before == h->copies + c->posts && (s->multi ?
+		    r->panel.links.phase != TX2_LINKS_SCAN : r->monitor.phase != TX2_CARRIER_SCAN))
 			pause_sbt("tx2lan", 250 * SBT_1US, 0, 0);
 	}
 	return (0);
@@ -345,17 +406,31 @@ static int
 tx2_lan_stop_ports(struct tx2_lan *s)
 {
 	struct tx2_cycle *c = &s->run.hw.c;
+	struct tx2_panel *p = &s->run.panel;
 	struct tx2_native_status st;
 	int error = 0;
 
-	if (c->attached && tx2_native_stop(&c->port))
-		error = EIO;
+	/* Keep the stopped counters through detach. A later check resets them. */
+	if (c->attached) {
+		if (tx2_native_stop(&c->port))
+			error = EIO;
+		tx2_native_status(&c->port, &st);
+		p->stopped[s->run.target.jack - 1] = st;
+		p->dropped += st.dropped;
+		if (!st.attached || !st.stopped || st.admin || st.enabled || st.link || st.queued)
+			error = EIO;
+	}
 	for (unsigned j = 0; j < TX2_FRAME_PORTS; j++) {
 		if (!(s->mask & (1U << j)))
 			continue;
-		tx2_native_status(&s->quiet[j], &st);
-		if ((!st.stopped && tx2_native_stop(&s->quiet[j])) || !st.attached ||
-		    st.admin || st.enabled || st.link || st.queued || st.rx || st.tx)
+		tx2_native_status(&s->other[j], &st);
+		if (!st.stopped && tx2_native_stop(&s->other[j]))
+			error = EIO;
+		tx2_native_status(&s->other[j], &st);
+		p->stopped[j] = st;
+		p->dropped += st.dropped;
+		if (!st.attached || !st.stopped || st.admin || st.enabled || st.link ||
+		    st.queued || (!s->multi && (st.rx || st.tx)))
 			error = EIO;
 	}
 	return (error);
@@ -380,7 +455,7 @@ tx2_lan_park(struct tx2_softc *sc, struct tx2_lan *s)
 	for (unsigned j = 0; j < TX2_FRAME_PORTS; j++) {
 		if (!(s->mask & (1U << j)))
 			continue;
-		if ((error = tx2_native_detach(&s->quiet[j])))
+		if ((error = tx2_native_detach(&s->other[j])))
 			return (error);
 		s->mask &= ~(1U << j);
 	}
@@ -412,7 +487,7 @@ tx2_lan_park(struct tx2_softc *sc, struct tx2_lan *s)
 
 static int
 tx2_lan_run(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f,
-    unsigned jack, bool short_run)
+    unsigned jack, bool short_run, bool multi)
 {
 	struct tx2_running *r = &s->run;
 	struct tx2_cycle *c = &r->hw.c;
@@ -421,6 +496,7 @@ tx2_lan_run(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f,
 	int error;
 
 	if (!c->ready || c->attached || c->active || c->fault || s->active || s->held || s->mask ||
+	    (multi && (short_run || f->pending || f->measured.count < 2)) ||
 	    (!short_run && !s->proven) || sbinuptime() >= c->expires || f != r->fabric ||
 	    jack != r->target.jack || r->target.session != s->attempts + 1 ||
 	    !tx2_rest_same(&f->old, &c->old) || tx2_fabric_quiet(sc, f) ||
@@ -429,6 +505,7 @@ tx2_lan_run(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f,
 		return (EPERM);
 	c->ready = false;
 	s->short_run = short_run;
+	s->multi = multi;
 	s->held = true;
 	c->active = 1;
 	c->until = sbinuptime() + TX2_LAN_SECONDS * SBT_1S;
@@ -452,8 +529,9 @@ tx2_lan_run(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f,
 		goto finish;
 	}
 	/* Keep the first scan independent of the dormant memory audit. */
-	if ((error = tx2_carrier_begin(&r->monitor, &r->target, &f->sample,
-	    tx2_engine_time(sc), sbttous(c->until))))
+	error = multi ? tx2_panel_begin(sc, r) :
+	    tx2_carrier_begin(&r->monitor, &r->target, &f->sample, tx2_engine_time(sc), sbttous(c->until));
+	if (error)
 		goto finish;
 	sc->lab.dp = &c->dp;
 	error = tx2_cycle_prepare(sc, c, &f->last, false);
@@ -465,7 +543,10 @@ tx2_lan_run(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f,
 	    !(error = tx2_refill_begin(sc, &r->hw, r->target.session)))
 		error = tx2_lan_poll(sc, s);
 finish:
-	tx2_carrier_stop(&r->monitor);
+	if (multi)
+		tx2_links_stop(&r->panel.links);
+	else
+		tx2_carrier_stop(&r->monitor);
 	atomic_store_rel_int(&r->link, 0);
 	tx2_lan_progress(s, 5);
 	sc->lab.dp = &c->dp;
