@@ -22,6 +22,7 @@ struct tx2_panel {
 	struct tx2_links links;
 	struct tx2_links_target target;
 	struct tx2_native *port[TX2_FRAME_PORTS];
+	struct tx2_native_status baseline[TX2_FRAME_PORTS];
 	struct tx2_native_status stopped[TX2_FRAME_PORTS];
 	struct tx2_links_admin admin;
 	uint64_t dropped, rejected;

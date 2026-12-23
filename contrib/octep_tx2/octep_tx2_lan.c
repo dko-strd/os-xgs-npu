@@ -29,9 +29,82 @@ tx2_lan_cancelled(struct tx2_cycle *c)
 }
 
 enum tx2_lan_step {
-	LAN_CHECK, LAN_PROVE, LAN_RUN, LAN_MULTI, LAN_JOIN, LAN_LEAVE, LAN_GO, LAN_HALT, LAN_PARK,
-	LAN_EMPTY_CHECK, LAN_EMPTY_ACK
+	LAN_CHECK, LAN_PROVE, LAN_RUN, LAN_MULTI, LAN_KEEP, LAN_JOIN, LAN_LEAVE,
+	LAN_GO, LAN_HALT, LAN_PARK, LAN_EMPTY_CHECK, LAN_EMPTY_ACK, LAN_RELEASE
 };
+
+/* Prevent other pinned companions from treating a suspended panel as a
+ * free PF. The reset context is private, incomplete and has no fabric
+ * signature. Borrow the original parked record only under the PF sx.
+ */
+static struct tx2_fabric *
+tx2_lan_owner(struct tx2_softc *sc, struct tx2_lan *s, enum tx2_lan_step op)
+{
+	struct tx2_fabric *f = s->reserved;
+	struct tx2_keep_view v;
+
+	sx_assert(&sc->lock, SA_XLOCKED);
+	if (!f)
+		return (tx2_fabric_owner(sc));
+	if (sc->lab.dp != &s->reset.dp || s->active || s->held || s->run.hw.c.attached ||
+	    s->run.hw.c.fault || !s->proven || !s->keep ||
+	    (op != LAN_CHECK && op != LAN_KEEP && op != LAN_RELEASE &&
+	    op != LAN_EMPTY_CHECK && op != LAN_EMPTY_ACK))
+		return (NULL);
+	sc->lab.dp = &f->parked;
+	if (tx2_fabric_owner(sc) != f)
+		return (NULL);
+	v = tx2_lan_view(sc, f, s->attempts);
+	return (tx2_keep_same(&s->saved, &v, s->mask, op == LAN_RELEASE) ? f : NULL);
+}
+
+static int
+tx2_lan_releasable(void *arg, unsigned j)
+{
+	struct tx2_lan *s = arg;
+
+	return (tx2_native_releaseable(&s->other[j]));
+}
+
+static int
+tx2_lan_detach(void *arg, unsigned j)
+{
+	struct tx2_lan *s = arg;
+	struct tx2_native *b = &s->other[j];
+	int error;
+
+	if ((error = tx2_native_stop(b)) || (error = tx2_native_releaseable(b)) ||
+	    (error = tx2_native_detach(b)))
+		return (error);
+	s->mask &= ~(1U << j);
+	return (0);
+}
+
+static int
+tx2_lan_release(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f, unsigned session)
+{
+	static const struct tx2_keep_ops ops = {
+		.check = tx2_lan_releasable, .detach = tx2_lan_detach
+	};
+	int error;
+
+	if (f != s->reserved || session != s->attempts)
+		return (ESTALE);
+	s->run.hw.c.ready = false;
+	if (tx2_fabric_quiet(sc, f))
+		return (EBUSY);
+	if ((error = tx2_keep_release(&s->saved, session, &ops, s)))
+		return (error);
+	if (s->mask || s->saved.remaining || tx2_fabric_quiet(sc, f)) {
+		f->fault = s->run.hw.c.fault = true;
+		return (EIO);
+	}
+	s->saved = (struct tx2_keep){ 0 };
+	s->reserved = NULL;
+	s->keep = false;
+	tx2_lan_progress(s, 6);
+	return (0);
+}
 
 static int
 tx2_lan_action(SYSCTL_HANDLER_ARGS)
@@ -44,7 +117,7 @@ tx2_lan_action(SYSCTL_HANDLER_ARGS)
 	error = sysctl_handle_int(oidp, &value, 0, req);
 	if (error || req->newptr == NULL)
 		return (error);
-	if (value <= 0 || (arg2 <= LAN_LEAVE && value > TX2_FRAME_PORTS))
+	if (arg2 != LAN_CHECK && (value <= 0 || (arg2 <= LAN_LEAVE && value > TX2_FRAME_PORTS)))
 		return (EINVAL);
 	if (arg2 == LAN_GO || arg2 == LAN_HALT) {
 		volatile unsigned *flag = arg2 == LAN_GO ? &s->go : &s->halt;
@@ -60,7 +133,14 @@ tx2_lan_action(SYSCTL_HANDLER_ARGS)
 	}
 	if (!sx_try_xlock(&sc->lock))
 		return (EBUSY);
-	if (sc != parent || stopping || sc->stopping || tx2_polling || tx2_current)
+	/* Invalidate a previous check even if the new selection is invalid
+	 * or another companion now owns the PF.
+	 */
+	if (arg2 == LAN_CHECK)
+		s->run.hw.c.ready = false;
+	if (arg2 == LAN_CHECK && (value <= 0 || value > TX2_FRAME_PORTS))
+		error = EINVAL;
+	else if (sc != parent || stopping || sc->stopping || tx2_polling || tx2_current)
 		error = EBUSY;
 	else if (arg2 == LAN_PARK) {
 		struct tx2_cycle *c = &s->run.hw.c;
@@ -74,30 +154,39 @@ tx2_lan_action(SYSCTL_HANDLER_ARGS)
 			if (s->run.fabric->fault)
 				c->fault = true;
 		}
-	} else if ((f = tx2_fabric_owner(sc)) == NULL)
+	} else if ((f = tx2_lan_owner(sc, s, arg2)) == NULL)
 		error = EBUSY;
 	else {
 		tx2_mb_packet = f->old.packet;
 		tx2_active_lane = &f->lane;
 		if (arg2 == LAN_EMPTY_CHECK || arg2 == LAN_EMPTY_ACK) {
-			if (s->active || s->mask || s->held || s->run.hw.c.attached ||
+			if (s->active || (s->mask && !s->reserved) || s->held || s->run.hw.c.attached ||
 			    s->run.hw.c.fault || s->run.hw.c.ready || value > TX2_EMPTY_RINGS)
 				error = EBUSY;
 			else {
 				pinned = true;
 				error = tx2_empty_action(sc, f, &empty, arg2 == LAN_EMPTY_ACK, value);
 			}
-		} else if (arg2 == LAN_CHECK)
+		} else if (arg2 == LAN_RELEASE)
+			error = tx2_lan_release(sc, s, f, value);
+		else if (arg2 == LAN_CHECK)
 			error = tx2_lan_check(sc, s, f, value);
-		else if (arg2 == LAN_PROVE || arg2 == LAN_RUN || arg2 == LAN_MULTI) {
+		else if (arg2 == LAN_PROVE || arg2 == LAN_RUN || arg2 == LAN_MULTI || arg2 == LAN_KEEP) {
 			pinned = true;
-			error = tx2_lan_run(sc, s, f, value, arg2 == LAN_PROVE, arg2 == LAN_MULTI);
+			error = tx2_lan_run(sc, s, f, value, arg2 == LAN_PROVE,
+			    arg2 == LAN_MULTI || arg2 == LAN_KEEP, arg2 == LAN_KEEP);
 		} else if (arg2 == LAN_JOIN || arg2 == LAN_LEAVE) {
 			pinned = true;
 			error = tx2_lan_group(sc, s, f, value,
 			    arg2 == LAN_JOIN ? TX2_FILTER_JOIN : TX2_FILTER_LEAVE);
 		} else
 			error = EINVAL;
+	}
+	if (s->reserved) {
+		if (s->reserved->fault)
+			s->run.hw.c.fault = true;
+		if (sc->lab.dp == &s->reserved->parked)
+			sc->lab.dp = &s->reset.dp;
 	}
 	s->last_error = error;
 	tx2_active_lane = NULL;
@@ -134,10 +223,13 @@ tx2_lan_status(SYSCTL_HANDLER_ARGS)
 		const struct tx2_nwa_port *caps = tx2_lan_caps(sc->lab.ports, r->target.jack);
 		const struct tx2_attr_set *a = links->target.selected ? &links->sample : &m->sample;
 
-		sbuf_printf(sb, "\njack=%u session=%ju held=%d attached=%d closed=%#x ready=%d proven=%d "
+		sbuf_printf(sb, "\njack=%u session=%ju held=%d attached=%d others=%#x ready=%d proven=%d "
 		    "windows=%u error=%d run_error=%d stop=%d backend=%d fault=%d",
 		    r->target.jack, (uintmax_t)r->target.session, s->held, c->attached, s->mask,
 		    c->ready, s->proven, s->windows, s->last_error, c->error, c->stop, c->backend, c->fault);
+		if (s->keep)
+			sbuf_printf(sb, "\nkeep=1 reserved=%#x parked_session=%u releasing=%d",
+			    s->saved.remaining, s->saved.session, s->saved.releasing);
 		if (empty.epoch.windows)
 			sbuf_printf(sb, "\nempty_window=%u mask=%#x prepared=%d attempted=%#x cleared=%#x failed=%d",
 			    empty.epoch.windows, empty.mask, empty.ready, empty.attempted, empty.cleared,
@@ -201,13 +293,15 @@ tx2_lan_register(struct tx2_softc *sc)
 		[LAN_PROVE] = { "lan_prove", "Run until one batch of consumed RX slots has been returned" },
 		[LAN_RUN] = { "lan_run", "Serve one isolated jack for at most 240 seconds" },
 		[LAN_MULTI] = { "lan_multi", "Enable measured jacks for one isolated peer, starting on this jack" },
+		[LAN_KEEP] = { "lan_keep", "Serve measured jacks and suspend their interfaces between windows" },
+		[LAN_RELEASE] = { "lan_release", "Release suspended interfaces by parked session after admin down" },
 		[LAN_JOIN] = { "lan_join", "Request the lab solicited-node group on the checked jack" },
 		[LAN_LEAVE] = { "lan_leave", "Release the same group on the checked jack" },
 		[LAN_GO] = { "lan_go", "Submit session number after static configuration and admin up" },
 		[LAN_HALT] = { "lan_halt", "Submit session number to stop and drain" },
 		[LAN_EMPTY_CHECK] = { "lan_empty_check", "Check target DBELL_EMPTY mask on the parked PF" },
 		[LAN_EMPTY_ACK] = { "lan_empty_ack", "Acknowledge checked DBELL_EMPTY mask once while parked" },
-		[LAN_PARK] = { "lan_park", "Attest NCB idle and drops again, detach and park session" }
+		[LAN_PARK] = { "lan_park", "Attest NCB idle and drops again, park the drained session" }
 	};
 	struct sysctl_oid_list *top = SYSCTL_CHILDREN(device_get_sysctl_tree(sc->dev));
 

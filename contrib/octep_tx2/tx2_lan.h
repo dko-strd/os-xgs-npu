@@ -14,6 +14,7 @@
 
 #include "tx2_panel.h"
 #include "tx2_lan_ports.h"
+#include "tx2_keep.h"
 #include "tx2_filter.h"
 #include <sys/limits.h>
 
@@ -25,8 +26,10 @@ struct tx2_lan {
 	struct tx2_native other[TX2_FRAME_PORTS];
 	struct tx2_cycle reset;
 	struct tx2_filter group[TX2_FRAME_PORTS];
+	struct tx2_keep saved;
+	struct tx2_fabric *reserved;
 	unsigned attempts, windows, mask;
-	bool short_run, proven, held, multi, submitting;
+	bool short_run, proven, held, multi, submitting, keep;
 	int last_error;
 	/* Public counters are not part of the resettable window state. */
 	volatile unsigned active, go, halt, phase, speed, scans, rx, tx, returned;
@@ -86,7 +89,7 @@ tx2_lan_check(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f, uns
 	struct tx2_frame_port port;
 	int error;
 
-	if (s->held || s->mask || s->active || c->attached || c->fault ||
+	if (s->held || (s->mask && !s->reserved) || s->active || c->attached || c->fault ||
 	    s->attempts >= INT_MAX)
 		return (EBUSY);
 	/* A failed replacement must not leave the previous check usable. */
@@ -189,7 +192,7 @@ tx2_lan_group(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f,
  * every measured jack with its own address, admin state and FIFO.
  */
 static int
-tx2_lan_attach(struct tx2_lan *s)
+tx2_lan_attach(struct tx2_lan *s, bool resume)
 {
 	struct tx2_running *r = &s->run;
 	struct tx2_cycle *c = &r->hw.c;
@@ -205,6 +208,13 @@ tx2_lan_attach(struct tx2_lan *s)
 
 		if (port->jack == r->target.jack)
 			continue;
+		if (resume) {
+			r->panel.port[j] = b;
+			error = tx2_native_resume(b, port, f->lane.bank.ports[j].mac, c->until + SBT_1S);
+			if (error)
+				return (error);
+			continue;
+		}
 		error = tx2_native_attach(b, port, f->lane.bank.ports[j].mac);
 		if (b->state)
 			s->mask |= 1U << j;
@@ -223,9 +233,16 @@ tx2_lan_attach(struct tx2_lan *s)
 		    st.queued || st.rx || st.tx)
 			return (EIO);
 	}
-	error = tx2_native_attach(&c->port, &r->hw.port, r->target.proof->mac);
-	c->attached = c->port.state != NULL;
-	if (error || (error = tx2_native_enable(&c->port, c->until + SBT_1S)))
+	if (resume)
+		error = tx2_native_resume(&c->port, &r->hw.port, r->target.proof->mac,
+		    c->until + SBT_1S);
+	else {
+		error = tx2_native_attach(&c->port, &r->hw.port, r->target.proof->mac);
+		c->attached = c->port.state != NULL;
+		if (!error)
+			error = tx2_native_enable(&c->port, c->until + SBT_1S);
+	}
+	if (error)
 		return (error);
 	if (s->multi)
 		r->panel.port[r->target.jack - 1] = &c->port;
@@ -410,33 +427,100 @@ tx2_lan_stop_ports(struct tx2_lan *s)
 {
 	struct tx2_cycle *c = &s->run.hw.c;
 	struct tx2_panel *p = &s->run.panel;
-	struct tx2_native_status st;
+	unsigned anchor = s->run.target.jack - 1;
 	int error = 0;
 
-	/* Keep the stopped counters through detach. A later check resets them. */
-	if (c->attached) {
-		if (tx2_native_stop(&c->port))
-			error = EIO;
-		tx2_native_status(&c->port, &st);
-		p->stopped[s->run.target.jack - 1] = st;
-		p->dropped += st.dropped;
-		if (!st.attached || !st.stopped || st.admin || st.enabled || st.link || st.queued)
-			error = EIO;
-	}
+	/* Native counters span the attachment. Report only this session. */
 	for (unsigned j = 0; j < TX2_FRAME_PORTS; j++) {
-		if (!(s->mask & (1U << j)))
+		const struct tx2_native_status *base = &p->baseline[j];
+		struct tx2_native_status *st = &p->stopped[j];
+		struct tx2_native *b = j == anchor ? &c->port : &s->other[j];
+
+		if (j == anchor ? !c->attached : !(s->mask & (1U << j)))
 			continue;
-		tx2_native_status(&s->other[j], &st);
-		if (!st.stopped && tx2_native_stop(&s->other[j]))
+		tx2_native_status(b, st);
+		if (s->keep) {
+			/* A failed resume can leave a subset still suspended. */
+			if (!st->suspended && tx2_native_suspend(b))
+				error = EIO;
+		} else if (!st->stopped && tx2_native_stop(b))
 			error = EIO;
-		tx2_native_status(&s->other[j], &st);
-		p->stopped[j] = st;
-		p->dropped += st.dropped;
-		if (!st.attached || !st.stopped || st.admin || st.enabled || st.link ||
-		    st.queued || (!s->multi && (st.rx || st.tx)))
+		tx2_native_status(b, st);
+		if (!st->attached || st->stopped == s->keep || st->suspended != s->keep ||
+		    st->admin || st->enabled || st->link || st->queued ||
+		    (!s->multi && j != anchor && (st->rx || st->tx)) ||
+		    st->rx < base->rx || st->tx < base->tx || st->dropped < base->dropped) {
 			error = EIO;
+			continue;
+		}
+		st->rx -= base->rx;
+		st->tx -= base->tx;
+		st->dropped -= base->dropped;
+		p->dropped += st->dropped;
 	}
 	return (error);
+}
+
+static struct tx2_keep_view
+tx2_lan_view(struct tx2_softc *sc, struct tx2_fabric *f, unsigned session)
+{
+	return ((struct tx2_keep_view){
+		.measured = &f->measured, .bank = &f->lane.bank,
+		.list = sc->lab.ports, .inventory = sc->lab.attrs,
+		.peer = f->trial->duplex.evidence.peer_mac,
+		.epoch = sc->lab.link ? sc->lab.link->target_epoch : 0,
+		.packet = f->old.packet, .jack = f->cable, .pending = f->pending,
+		.windows = f->windows, .session = session
+	});
+}
+
+/* Preserve only suspended handles. The anchor must leave the resettable
+ * cycle before a new check can clear it. No ifnet points at the handle.
+ */
+static int
+tx2_lan_suspend_panel(struct tx2_lan *s)
+{
+	struct tx2_cycle *c = &s->run.hw.c;
+	unsigned j = s->run.target.jack - 1;
+
+	if (!s->multi || j >= TX2_FRAME_PORTS || !c->attached || !c->port.state ||
+	    s->other[j].state || (s->mask & (1U << j)) ||
+	    (s->mask | (1U << j)) != s->run.fabric->lane.bank.acked)
+		return (EIO);
+	s->other[j] = c->port;
+	c->port.state = NULL;
+	c->attached = false;
+	s->mask |= 1U << j;
+	return (0);
+}
+
+static int
+tx2_lan_resume_panel(struct tx2_lan *s)
+{
+	struct tx2_cycle *c = &s->run.hw.c;
+	unsigned anchor = s->run.target.jack - 1;
+
+	if (anchor >= TX2_FRAME_PORTS || c->port.state || !(s->mask & (1U << anchor)))
+		return (EIO);
+	for (unsigned j = 0; j < TX2_FRAME_PORTS; j++) {
+		struct tx2_native_status *st = &s->run.panel.baseline[j];
+
+		if (!!s->other[j].state != !!(s->mask & (1U << j)))
+			return (EIO);
+		if (!s->other[j].state)
+			continue;
+		tx2_native_status(&s->other[j], st);
+		if (!st->attached || !st->suspended || st->stopped || st->enabled ||
+		    st->admin || st->link || st->queued)
+			return (EBUSY);
+	}
+	c->port = s->other[anchor];
+	s->other[anchor].state = NULL;
+	s->mask &= ~(1U << anchor);
+	c->attached = true;
+	s->reserved = NULL;
+	s->saved = (struct tx2_keep){ 0 };
+	return (0);
 }
 
 /* Cleanup is a separate operator action after the second global NCB
@@ -455,22 +539,30 @@ tx2_lan_park(struct tx2_softc *sc, struct tx2_lan *s)
 	    c->dp.rx_handed || !tx2_lab_pci(sc) || tx2_engine_guard(sc, false) ||
 	    (c->changed && (!c->dp.rx.complete || c->error || tx2_refill_audit(sc, &r->hw))))
 		return (EBUSY);
-	for (unsigned j = 0; j < TX2_FRAME_PORTS; j++) {
-		if (!(s->mask & (1U << j)))
-			continue;
-		if ((error = tx2_native_detach(&s->other[j])))
+	if (s->keep) {
+		if ((error = tx2_lan_suspend_panel(s)))
 			return (error);
-		s->mask &= ~(1U << j);
-	}
-	if (c->attached) {
-		if ((error = tx2_native_detach(&c->port)))
-			return (error);
-		c->attached = false;
+	} else {
+		for (unsigned j = 0; j < TX2_FRAME_PORTS; j++) {
+			if (!(s->mask & (1U << j)))
+				continue;
+			if ((error = tx2_native_detach(&s->other[j])))
+				return (error);
+			s->mask &= ~(1U << j);
+		}
+		if (c->attached) {
+			if ((error = tx2_native_detach(&c->port)))
+				return (error);
+			c->attached = false;
+		}
 	}
 	if (c->changed) {
 		error = tx2_refill_park(sc, &r->hw, f, &s->reset);
-		if (error)
+		if (error) {
+			if (s->keep)
+				f->fault = true;
 			return (error);
+		}
 		s->windows++;
 		if (s->short_run && r->hw.grants == 1 && r->hw.credited >= TX2_LAN_BATCH &&
 		    c->rx && c->posts && r->monitor.scans)
@@ -483,6 +575,16 @@ tx2_lan_park(struct tx2_softc *sc, struct tx2_lan *s)
 			return (EIO);
 		}
 	}
+	if (s->keep) {
+		struct tx2_keep_view view = tx2_lan_view(sc, f, s->attempts);
+
+		if (tx2_keep_save(&s->saved, &view, s->mask)) {
+			f->fault = true;
+			sc->lab.dp = &c->dp;
+			return (EIO);
+		}
+		s->reserved = f;
+	}
 	s->held = false;
 	tx2_lan_progress(s, 6);
 	return (0);
@@ -490,15 +592,17 @@ tx2_lan_park(struct tx2_softc *sc, struct tx2_lan *s)
 
 static int
 tx2_lan_run(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f,
-    unsigned jack, bool short_run, bool multi)
+    unsigned jack, bool short_run, bool multi, bool keep)
 {
 	struct tx2_running *r = &s->run;
 	struct tx2_cycle *c = &r->hw.c;
 	struct tx2_frame_port port;
 	struct tx2_native_status st;
+	bool resume = s->reserved != NULL;
 	int error;
 
-	if (!c->ready || c->attached || c->active || c->fault || s->active || s->held || s->mask ||
+	if (!c->ready || c->attached || c->active || c->fault || s->active || s->held ||
+	    (resume ? !keep || f != s->reserved : s->mask != 0) || (keep && !multi) ||
 	    (multi && (short_run || f->pending || f->measured.count < 2)) ||
 	    (!short_run && !s->proven) || sbinuptime() >= c->expires || f != r->fabric ||
 	    jack != r->target.jack || r->target.session != s->attempts + 1 ||
@@ -507,14 +611,26 @@ tx2_lan_run(struct tx2_softc *sc, struct tx2_lan *s, struct tx2_fabric *f,
 	    port.jack != r->hw.port.jack)
 		return (EPERM);
 	c->ready = false;
+	/* Reject an inventory or peer conflict before attaching or starting
+	 * a session that could not be preserved at the following park.
+	 */
+	if (keep) {
+		struct tx2_keep_view v = tx2_lan_view(sc, f, s->attempts + 1);
+
+		if (!tx2_keep_valid(&v))
+			return (EPERM);
+	}
+	if (resume && (error = tx2_lan_resume_panel(s)))
+		return (error);
 	s->short_run = short_run;
 	s->multi = multi;
+	s->keep = keep;
 	s->held = true;
 	c->active = 1;
 	c->until = sbinuptime() + TX2_LAN_SECONDS * SBT_1S;
 	s->attempts++;
 	atomic_store_rel_int(&s->active, s->attempts);
-	if ((error = tx2_lan_attach(s)))
+	if ((error = tx2_lan_attach(s, resume)))
 		goto finish;
 	tx2_lan_progress(s, 2);
 	error = tx2_fabric_links(sc, f, jack);
@@ -554,11 +670,16 @@ finish:
 	tx2_lan_progress(s, 5);
 	sc->lab.dp = &c->dp;
 	c->stop = tx2_refill_stop(sc, &r->hw);
-	c->backend = tx2_lan_stop_ports(s);
-	if (c->stop || c->backend)
-		error = EIO;
 	if (!error && (!c->dp.rx.complete || c->dp.rx_handed || c->dp.tx_handed ||
 	    !c->dp.rx.master_off || !c->dp.rx.drained || !c->dp.rx.synced))
+		error = EIO;
+	/* Resume failures before any store leave the original panel parked
+	 * after an explicit audit. A partial first attachment is terminal.
+	 */
+	if (c->stop || f->fault || (error && (!resume || c->changed)))
+		s->keep = false;
+	c->backend = tx2_lan_stop_ports(s);
+	if (c->stop || c->backend)
 		error = EIO;
 	if (error && (c->changed || c->stop || c->backend || f->fault))
 		c->fault = f->fault = true;
