@@ -15,6 +15,7 @@
 #include "tx2_rings.h"
 
 #define TX2_R_ERR_TYPE0         0x10400U
+#define TX2_R_ERR_DBELL_EMPTY   (1ULL << 34)
 #define TX2_R_ERR_PORT_DIS      (1ULL << 35)
 
 /* R_IN_CNTS and R_OUT_CNTS with BMODE clear. The 22-bit timer can
