@@ -20,6 +20,9 @@
 #include <net/if.h>
 #include <net/if_var.h>
 #include <net/if_types.h>
+#ifdef TX2_RUNNING_GET
+#include <net/vnet.h>
+#endif
 
 #include "tx2_native.h"
 
@@ -451,29 +454,59 @@ tx2_native_suspend(struct tx2_native *b)
 	return (tx2_native_quiet(p));
 }
 
+/* Resolve the original name in this VNET without adopting a replacement. */
+static int
+tx2_native_identity(struct tx2_native_private *p)
+{
+	char name[IFNAMSIZ];
+	if_t ifp;
+	int error;
+
+	if (p->ifp == NULL || p->port == NULL || if_getsoftc(p->ifp) != p->port ||
+	    !IS_DEFAULT_VNET(if_getvnet(p->ifp)))
+		return (ENXIO);
+	snprintf(name, sizeof(name), "oxp%u", p->measured.jack - 1);
+	ifp = ifunit_ref(name);
+	if (ifp == NULL)
+		return (ENXIO);
+	error = ifp == p->ifp ? 0 : EPERM;
+	if_rele(ifp);
+	return (error);
+}
+
+int
+tx2_native_releaseable(struct tx2_native *b)
+{
+	struct tx2_native_private *p;
+	int error;
+
+	if (b == NULL || (p = b->state) == NULL)
+		return (EINVAL);
+	if ((error = tx2_native_identity(p)))
+		return (error);
+	mtx_lock(&p->lock);
+	if (!p->status.attached || p->status.suspended == p->status.stopped ||
+	    p->status.enabled || p->status.admin || p->status.link || p->status.queued ||
+	    (if_getflags(p->ifp) & (IFF_UP | IFF_DYING)) ||
+	    (if_getdrvflags(p->ifp) & IFF_DRV_RUNNING) || if_vlantrunkinuse(p->ifp) ||
+	    if_getlinkstate(p->ifp) != LINK_STATE_DOWN || if_getbaudrate(p->ifp))
+		error = EBUSY;
+	mtx_unlock(&p->lock);
+	return (error);
+}
+
 int
 tx2_native_resume(struct tx2_native *b, const struct tx2_frame_port *port,
     const uint8_t mac[6], sbintime_t deadline)
 {
 	struct tx2_native_private *p;
-	char name[IFNAMSIZ];
-	if_t ifp;
 	int error;
 
 	if (b == NULL || (p = b->state) == NULL || p->ifp == NULL || port == NULL || mac == NULL)
 		return (EINVAL);
 	if (!tx2_native_same(p, port, mac))
 		return (EPERM);
-	/* Resolve the original name in this VNET and retain the original
-	 * ifnet reference throughout. Never adopt a replacement interface.
-	 */
-	snprintf(name, sizeof(name), "oxp%u", port->jack - 1);
-	ifp = ifunit_ref(name);
-	if (ifp == NULL)
-		return (ENXIO);
-	error = ifp == p->ifp ? 0 : EPERM;
-	if_rele(ifp);
-	if (error || (error = tx2_native_unique(p)))
+	if ((error = tx2_native_identity(p)) || (error = tx2_native_unique(p)))
 		return (error);
 	mtx_lock(&p->lock);
 	if (!p->status.suspended || p->status.stopped)
