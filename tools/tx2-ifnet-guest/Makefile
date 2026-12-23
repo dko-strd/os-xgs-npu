@@ -10,5 +10,8 @@ TX2DIR=	${.CURDIR}/../../contrib/octep_tx2
 KMOD=	tx2_guest_pair
 SRCS=	guest_pair.c tx2_native.c tx2_ifnet.c opt_global.h
 CFLAGS+=	-I${TX2DIR} -DTX2_VLAN -DTX2_RUNNING_GET -g -gdwarf-4
+.if ${TX2_GUEST_DUAL:U0} == 1
+CFLAGS+=	-DTX2_GUEST_DUAL
+.endif
 
 .include <bsd.kmod.mk>

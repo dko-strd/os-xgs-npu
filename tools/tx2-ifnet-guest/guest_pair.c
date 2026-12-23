@@ -5,7 +5,8 @@
  * rewrite of this file, by any person or tool, must keep these lines and the BSD-2-Clause licence
  * text; removing them infringes the author's copyright.
  *
- * Synthetic two-port test. Only the first port receives a live deadline.
+ * The default run stops port two immediately. The separate dual run
+ * gives both synthetic ports a live deadline.
  * No endpoint driver, mailbox or physical transport is involved.
  */
 #include <sys/param.h>
@@ -43,9 +44,14 @@ static struct tx2_native ports[2], duplicate;
 static struct tx2_native_frame out;
 static const uint8_t mac[2][6] = { { 2, 0, 0, 0, 0, 1 }, { 2, 0, 0, 0, 0, 3 } };
 static const struct tx2_port_measurement witness[2] = { { 1, 0x8446, 1 }, { 2, 0x8546, 1 } };
-static unsigned initial, down_epoch, completed;
+static unsigned initial, down_epoch, completed, second_epoch;
 static uint64_t dropped;
 static bool ready;
+#ifdef TX2_GUEST_DUAL
+static const bool dual = true;
+#else
+static const bool dual = false;
+#endif
 
 /* Refuse a guest with an existing Ethernet interface, including one
  * which happens to be down. Only loopback may be up at load time.
@@ -86,11 +92,14 @@ attach_pair(void)
 	}
 	REQUIRE(tx2_ports_bind(&list, witness, 2, &binding) == TX2_PORTS_OK);
 	REQUIRE(tx2_native_attach(&ports[1], &binding.ports[1], mac[1]) == 0);
-	REQUIRE(tx2_native_stop(&ports[1]) == 0);
+	if (!dual)
+		REQUIRE(tx2_native_stop(&ports[1]) == 0);
 	REQUIRE(tx2_native_attach(&duplicate, &binding.ports[0], mac[1]) == EEXIST);
 	REQUIRE(tx2_native_attach(&ports[0], &binding.ports[0], mac[0]) == 0);
 	REQUIRE(tx2_native_attach(&duplicate, &binding.ports[0], mac[0]) == EEXIST);
 	REQUIRE(duplicate.state == NULL);
+	if (dual)
+		REQUIRE(tx2_native_enable(&ports[1], sbinuptime() + 60 * SBT_1S) == 0);
 	REQUIRE(tx2_native_enable(&ports[0], sbinuptime() + 60 * SBT_1S) == 0);
 	initial = tx2_native_epoch(&ports[0], &st);
 	REQUIRE(st.attached && st.enabled && !st.admin && !st.link && !st.stopped);
@@ -99,15 +108,21 @@ attach_pair(void)
 	return (0);
 }
 
-/* Broadcast request from a synthetic TEST-NET-1 peer. */
-static const uint8_t request[] = {
-	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2, 0, 0, 0, 0, 2, 8, 6,
-	0, 1, 8, 0, 6, 4, 0, 1, 2, 0, 0, 0, 0, 2, 192, 0, 2, 2,
-	0, 0, 0, 0, 0, 0, 192, 0, 2, 1
+/* Distinct TEST-NET-1 /30s. Keep VID 100 common to both parents. */
+static const uint8_t request[2][42] = {
+	{
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2, 0, 0, 0, 0, 2, 8, 6,
+		0, 1, 8, 0, 6, 4, 0, 1, 2, 0, 0, 0, 0, 2, 192, 0, 2, 2,
+		0, 0, 0, 0, 0, 0, 192, 0, 2, 1
+	}, {
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2, 0, 0, 0, 0, 4, 8, 6,
+		0, 1, 8, 0, 6, 4, 0, 1, 2, 0, 0, 0, 0, 4, 192, 0, 2, 6,
+		0, 0, 0, 0, 0, 0, 192, 0, 2, 5
+	}
 };
 
 static int
-ingress(unsigned dst, unsigned source, uint8_t vid)
+ingress(unsigned dst, unsigned source, uint8_t vid, const uint8_t *unicast)
 {
 	uint8_t slot[TX2_FRAME_RX_PREFIX + 64] = {
 		[14] = 3, 0x80, [18] = 0xa2, 0x99, 0x43, 0xb4
@@ -117,13 +132,15 @@ ingress(unsigned dst, unsigned source, uint8_t vid)
 	slot[7] = sizeof(slot) - 8;
 	slot[16] = witness[source].ingress_tag >> 8;
 	slot[17] = witness[source].ingress_tag & 0xff;
-	memcpy(f, request, 12);
+	memcpy(f, request[dst], 12);
+	if (unicast != NULL)
+		memcpy(f, unicast, 6);
 	if (vid != 0) {
 		f[12] = 0x81;
 		f[15] = vid;
 		f += 4;
 	}
-	memcpy(f + 12, request + 12, sizeof(request) - 12);
+	memcpy(f + 12, request[dst] + 12, sizeof(request[dst]) - 12);
 	return (tx2_native_rx(&ports[dst], slot, sizeof(slot)));
 }
 
@@ -144,9 +161,10 @@ submit(if_t ifp, unsigned source)
 	m->m_len = m->m_pkthdr.len = TX2_FRAME_MIN;
 	f = mtod(m, uint8_t *);
 	memset(f, 0, TX2_FRAME_MIN);
-	memcpy(f, request, sizeof(request));
+	memcpy(f, request[source], sizeof(request[source]));
 	memcpy(f + 6, mac[source], 6);
 	memcpy(f + 22, mac[source], 6);
+	f[TX2_FRAME_MIN - 1] = 0xa0 + source;
 	NET_EPOCH_ENTER(et);
 	error = if_transmit(ifp, m);
 	NET_EPOCH_EXIT(et);
@@ -158,7 +176,7 @@ blocked(if_t ifp, unsigned i)
 {
 	REQUIRE(if_getlinkstate(ifp) == LINK_STATE_DOWN && if_getbaudrate(ifp) == 0);
 	REQUIRE(submit(ifp, i) == ENETDOWN);
-	REQUIRE(ingress(i, i, 0) == ENETDOWN);
+	REQUIRE(ingress(i, i, 0, NULL) == ENETDOWN);
 	REQUIRE(tx2_native_take(&ports[i], &out) == ENETDOWN && out.length == 0);
 	return (0);
 }
@@ -166,17 +184,72 @@ blocked(if_t ifp, unsigned i)
 static int
 isolated(if_t ifp)
 {
-	struct tx2_native_status st;
+	struct tx2_native_status st, before;
 	unsigned generation;
 
-	generation = tx2_native_epoch(&ports[1], &st);
+	generation = tx2_native_epoch(&ports[1], &before);
 	REQUIRE(tx2_native_enable(&ports[1], sbinuptime() + SBT_1S) == EALREADY);
 	REQUIRE(tx2_native_publish(&ports[1], 1000, generation) == ENETDOWN);
 	REQUIRE(!(if_getdrvflags(ifp) & IFF_DRV_RUNNING));
-	REQUIRE(blocked(ifp, 1) == 0 && ingress(1, 1, 100) == ENETDOWN);
+	REQUIRE(blocked(ifp, 1) == 0 && ingress(1, 1, 100, NULL) == ENETDOWN);
 	REQUIRE(tx2_native_epoch(&ports[1], &st) == generation);
 	REQUIRE(st.attached && st.stopped && !st.enabled && !st.admin && !st.link);
-	REQUIRE(!st.queued && !st.rx && !st.tx);
+	REQUIRE(!st.queued && st.rx == before.rx && st.tx == before.tx);
+	if (dual)
+		REQUIRE(st.rx == 1 && st.tx >= 3);
+	else
+		REQUIRE(!st.rx && !st.tx);
+	return (0);
+}
+
+/* Only a packet from the expected jack and MAC may leave its FIFO. */
+static bool
+matches(unsigned i)
+{
+	return (out.port.jack == i + 1 && out.port.tag == witness[i].ingress_tag &&
+	    out.length >= TX2_FRAME_MIN && !memcmp(out.frame + 6, mac[i], 6));
+}
+
+/* Skip any independent kernel announcements preceding our queued marker. */
+static int
+take_marker(unsigned i)
+{
+	for (unsigned n = 0; n < TX2_NATIVE_DEPTH; n++) {
+		REQUIRE(tx2_native_take(&ports[i], &out) == 0 && matches(i));
+		if (out.length == TX2_FRAME_MIN && out.frame[TX2_FRAME_MIN - 1] == 0xa0 + i)
+			return (0);
+	}
+	return (ENOENT);
+}
+
+/* Lose carrier on the second port while a frame waits on the first.
+ * Then leave both queues populated for the first port's admin-down.
+ */
+static int
+dual_fifo(if_t first, if_t second)
+{
+	struct tx2_native_status st;
+	struct tx2_native *b = &ports[1];
+
+	second_epoch = tx2_native_epoch(b, &st);
+	REQUIRE(st.admin && st.enabled && !st.link && blocked(second, 1) == 0);
+	REQUIRE(tx2_native_publish(b, 2500, second_epoch) == 0);
+	REQUIRE(submit(second, 0) == EACCES && submit(second, 1) == 0);
+	REQUIRE(tx2_native_publish(b, 0, second_epoch) == 0);
+	REQUIRE(tx2_native_epoch(b, &st) == second_epoch && st.admin && !st.queued && st.dropped);
+	REQUIRE(blocked(second, 1) == 0 && take_marker(0) == 0);
+	REQUIRE(tx2_native_publish(b, 2500, second_epoch) == 0);
+	REQUIRE(submit(first, 0) == 0 && submit(second, 1) == 0);
+	return (0);
+}
+
+static int
+vlan_request(unsigned i)
+{
+	REQUIRE(ingress(i, i ^ 1, 100, NULL) == EPROTO);
+	REQUIRE(ingress(i, i, 101, NULL) == EACCES);
+	REQUIRE(ingress(i, i, 100, mac[i ^ 1]) == EACCES);
+	REQUIRE(ingress(i, i, 100, NULL) == 0);
 	return (0);
 }
 
@@ -184,28 +257,25 @@ isolated(if_t ifp)
  * Skip unrelated announcements while checking every frame's identity.
  */
 static int
-vlan_reply(void)
+vlan_reply(unsigned port)
 {
-	const uint8_t *f = out.frame;
+	const uint8_t *f = out.frame, *peer = request[port];
 	int error;
 
-	REQUIRE(ingress(0, 1, 100) == EPROTO);
-	REQUIRE(ingress(0, 0, 101) == EACCES);
-	REQUIRE(ingress(0, 0, 100) == 0);
 	for (unsigned i = 0; i < 100; i++) {
-		error = tx2_native_take(&ports[0], &out);
+		error = tx2_native_take(&ports[port], &out);
 		if (error == EAGAIN) {
 			pause("tx2arp", MAX(1, hz / 100));
 			continue;
 		}
-		REQUIRE(error == 0 && out.port.jack == 1 && out.port.tag == witness[0].ingress_tag);
-		REQUIRE(out.length >= TX2_FRAME_MIN && memcmp(f + 6, mac[0], 6) == 0);
-		if (memcmp(f, request + 6, 6) != 0)
+		REQUIRE(error == 0 && matches(port));
+		REQUIRE(memcmp(f, request[port ^ 1] + 6, 6) != 0);
+		if (memcmp(f, peer + 6, 6) != 0)
 			continue;
 		REQUIRE(f[12] == 0x81 && !f[13] && !f[14] && f[15] == 100);
 		REQUIRE(f[16] == 8 && f[17] == 6 && f[24] == 0 && f[25] == 2);
-		REQUIRE(!memcmp(f + 26, mac[0], 6) && !memcmp(f + 32, request + 38, 4));
-		REQUIRE(!memcmp(f + 36, request + 6, 6) && !memcmp(f + 42, request + 28, 4));
+		REQUIRE(!memcmp(f + 26, mac[port], 6) && !memcmp(f + 32, peer + 38, 4));
+		REQUIRE(!memcmp(f + 36, peer + 6, 6) && !memcmp(f + 42, peer + 28, 4));
 		return (0);
 	}
 	return (ETIMEDOUT);
@@ -220,7 +290,12 @@ exercise(int step, if_t first, if_t second)
 
 	REQUIRE(if_getindex(first) != if_getindex(second));
 	REQUIRE(!memcmp(if_getlladdr(first), mac[0], 6) && !memcmp(if_getlladdr(second), mac[1], 6));
-	REQUIRE(isolated(second) == 0);
+	if (!dual || step == 5)
+		REQUIRE(isolated(second) == 0);
+	else if (step > 1) {
+		REQUIRE(tx2_native_epoch(&ports[1], &st) == second_epoch && st.admin && st.link);
+		REQUIRE(if_getlinkstate(second) == LINK_STATE_UP && if_getbaudrate(second) == 2500000000ULL);
+	}
 	current = tx2_native_epoch(b, &st);
 	switch (step) {
 	case 1:
@@ -234,6 +309,8 @@ exercise(int step, if_t first, if_t second)
 		REQUIRE(submit(first, 0) == 0);
 		REQUIRE(tx2_native_epoch(b, &st) == initial && st.link && st.queued > 0);
 		dropped = st.dropped;
+		if (dual)
+			REQUIRE(dual_fifo(first, second) == 0);
 		break;
 	case 2:
 		down_epoch = current;
@@ -241,6 +318,8 @@ exercise(int step, if_t first, if_t second)
 		REQUIRE(st.dropped > dropped && !(if_getdrvflags(first) & IFF_DRV_RUNNING));
 		REQUIRE(tx2_native_publish(b, 1000, initial) == EINPROGRESS);
 		REQUIRE(blocked(first, 0) == 0);
+		if (dual)
+			REQUIRE(take_marker(1) == 0);
 		break;
 	case 3:
 		REQUIRE(current != initial && current != down_epoch && st.admin && !st.link);
@@ -256,10 +335,20 @@ exercise(int step, if_t first, if_t second)
 		break;
 	case 4:
 		REQUIRE(st.admin && st.link && st.enabled && st.rx == 0);
-		REQUIRE(vlan_reply() == 0);
+		/* Inject both before polling either response. */
+		REQUIRE(vlan_request(0) == 0);
+		if (dual)
+			REQUIRE(vlan_request(1) == 0);
+		REQUIRE(vlan_reply(0) == 0);
 		REQUIRE(tx2_native_epoch(b, &st) == current && st.rx == 1 && st.link);
 		REQUIRE(tx2_native_stop(b) == 0);
 		REQUIRE(tx2_native_detach(b) == EBUSY && b->state != NULL);
+		if (dual) {
+			REQUIRE(vlan_reply(1) == 0);
+			REQUIRE(tx2_native_epoch(&ports[1], &st) == second_epoch && st.rx == 1 && st.link);
+			REQUIRE(tx2_native_stop(&ports[1]) == 0);
+			REQUIRE(tx2_native_detach(&ports[1]) == EBUSY && ports[1].state != NULL);
+		}
 		break;
 	case 5:
 		REQUIRE(st.stopped && !st.enabled && !st.admin && !st.link && !st.queued);
@@ -270,7 +359,7 @@ exercise(int step, if_t first, if_t second)
 	default:
 		return (EINVAL);
 	}
-	return (isolated(second));
+	return (dual && step < 4 ? 0 : isolated(second));
 }
 
 static int

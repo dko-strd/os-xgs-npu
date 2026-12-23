@@ -10,6 +10,11 @@
 set +x
 set -eu
 cd "$(dirname "$0")"
+case "$#:${1-}" in
+    0:) dual=0 ;;
+    1:dual) dual=1 ;;
+    *) echo "Usage: sh tests.sh [dual]" >&2; exit 1 ;;
+esac
 : "${SYSDIR:?set SYSDIR to the matching OPNsense sys directory}"
 test "$(sysctl -n kern.vm_guest)" = kvm
 test "$(uname -m)" = amd64
@@ -24,7 +29,8 @@ test "$(awk '/^#define[[:space:]]+__FreeBSD_version/{print $3}' "$SYSDIR/sys/par
 
 check_absent() {
     if ifconfig oxp0 >/dev/null 2>&1 || ifconfig oxp1 >/dev/null 2>&1 ||
-        ifconfig oxp0.100 >/dev/null 2>&1 || kldstat -q -m tx2_guest_pair; then
+        ifconfig oxp0.100 >/dev/null 2>&1 || ifconfig oxp1.100 >/dev/null 2>&1 ||
+        kldstat -q -m tx2_guest_pair; then
         echo "tx2_guest_pair: unexpected interface or module" >&2
         exit 1
     fi
@@ -36,8 +42,8 @@ step() {
 }
 
 check_absent
-make WITH_CTF=1 SYSDIR="$SYSDIR" clean
-make WITH_CTF=1 SYSDIR="$SYSDIR"
+make WITH_CTF=1 SYSDIR="$SYSDIR" TX2_GUEST_DUAL="$dual" clean
+make WITH_CTF=1 SYSDIR="$SYSDIR" TX2_GUEST_DUAL="$dual"
 readelf -S tx2_guest_pair.ko | grep -q '\.SUNW_ctf'
 nm -D /boot/kernel/kernel > exports
 nm -u tx2_guest_pair.ko > imports
@@ -53,15 +59,29 @@ ifconfig oxp0 up
 ifconfig oxp1 up
 step 1
 ifconfig oxp0 down
-ifconfig oxp1 down
+if [ "$dual" = 0 ]; then
+    ifconfig oxp1 down
+fi
 step 2
 ifconfig oxp0 up
-ifconfig oxp1 up
+if [ "$dual" = 0 ]; then
+    ifconfig oxp1 up
+fi
 step 3
 ifconfig oxp0.100 create
 ifconfig oxp0.100 inet 192.0.2.1/30 up
+if [ "$dual" = 1 ]; then
+    ifconfig oxp1.100 create
+    ifconfig oxp1.100 inet 192.0.2.5/30 up
+fi
 sleep 1
 step 4
+if [ "$dual" = 1 ]; then
+    ifconfig oxp1.100 inet 192.0.2.5 delete
+    ifconfig oxp1.100 destroy
+    ifconfig oxp1 down
+    ifconfig oxp1 up
+fi
 ifconfig oxp0.100 inet 192.0.2.1 delete
 ifconfig oxp0.100 destroy
 ifconfig oxp0 down
@@ -72,4 +92,8 @@ ifconfig oxp1 down
 step 6
 kldunload tx2_guest_pair
 check_absent
-echo "Guest two-port isolation, carrier generations, VLAN ARP and detach checks passed"
+if [ "$dual" = 1 ]; then
+    echo "Guest dual active ports, independent queues, shared VID ARP and detach checks passed"
+else
+    echo "Guest two-port isolation, carrier generations, VLAN ARP and detach checks passed"
+fi

@@ -169,6 +169,14 @@ Ethernet stack. They access no TX2 device or DMA queues.
   down/up cycle, replied to ARP on VID 100, rejected VID 101 and a
   foreign jack tag, then refused detach while the VLAN existed. Both
   interfaces and the guest module were removed successfully.
+* On 2026-12-23 the default guest test passed again. After unload, the
+  same KVM guest built and ran `tests.sh dual`. Both parents had an
+  active link and a VID 100 child on a different subnet. Two synthetic
+  requests produced two correctly tagged ARP replies from FreeBSD.
+  Stopping the first parent preserved the second reply. The test
+  rejected cross-port tags, unicast destinations and transmit sources.
+  Both six-step runs ended with all test interfaces and the module
+  removed. There was no PCI device or switch in this test.
 
 ## Reproduce the isolated boot
 

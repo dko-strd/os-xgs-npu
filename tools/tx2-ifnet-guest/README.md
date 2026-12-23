@@ -39,6 +39,29 @@ RX, TX and FIFO access independently of the administrative `IFF_UP` bit.
 On failure discard the guest. The module can remain pinned to protect
 live callbacks after a partial attach.
 
-This tests software isolation and the native interface lifecycle with
-synthetic inputs. It does not exercise a physical port, firmware, DMA,
-simultaneous traffic on two active links or firewall rules.
+## Two active ports
+
+Both six-step runs passed on 2026-12-23 on the same isolated 26.7 guest
+at kernel revision `12334a596709`. Use a fresh guest or run this test
+after a successful unload of the default test.
+
+    SYSDIR="$DST/sys" sh tools/tx2-ifnet-guest/tests.sh dual
+
+This rebuilds the same guest module with `TX2_GUEST_DUAL`. Both parents
+receive separate 60-second deadlines. The first three steps exercise
+independent queues with synthetic 1000 and 2500 Mbit/s carriers. Loss
+of carrier on `oxp1` must preserve the frame waiting on `oxp0`. Taking
+`oxp0` administratively down must preserve the queued frame, carrier
+and admin generation on `oxp1`. An old link report must fail on restart.
+
+Step 4 configures VID 100 on both parents with separate TEST-NET-1 /30
+subnets. The test injects both ARP requests before collecting either
+FreeBSD reply. It checks the jack, tag, VLAN and both Ethernet and ARP
+addresses. Each port must reject the other port's tag, unicast destination
+and transmit source. The second reply must remain available after the
+first port stops. Both parents must refuse detach while their VLAN
+children exist. Steps 5 and 6 check terminal stop and complete teardown.
+
+Both runs use synthetic input. They exercise the FreeBSD Ethernet front
+end and native backend without physical ports, firmware, DMA or firewall
+rules.
